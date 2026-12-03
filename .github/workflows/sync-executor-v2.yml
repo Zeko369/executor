@@ -1,0 +1,95 @@
+name: Sync upstream Executor v2
+
+on:
+  schedule:
+    - cron: "17 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: zeko-v2-upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'Zeko369/executor' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+
+      - name: Merge the public v2 export into the fork
+        id: sync
+        env:
+          INITIAL_UPSTREAM: 00e5952adf890bdb99f684a89c69f058091e1978
+        run: |
+          set -euo pipefail
+          fork_ref=refs/heads/zeko-v2
+          marker='Sync upstream Executor v2'
+          git fetch --no-tags origin "$fork_ref:refs/executor-sync/fork"
+          git -c http.https://github.com/.extraheader= fetch --no-tags \
+            https://github.com/UsefulSoftwareCo/executor.git refs/heads/v2:refs/executor-sync/upstream
+          fork_head=$(git rev-parse refs/executor-sync/fork)
+          upstream=$(git rev-parse refs/executor-sync/upstream)
+          base=$INITIAL_UPSTREAM
+          git merge-base --is-ancestor "$base" "$fork_head"
+          last_sync=$(git log --first-parent -1 --format=%H --grep="^$marker$" "$fork_head")
+          if [[ -n $last_sync ]]; then
+            base=$(git rev-parse --verify "$last_sync^2")
+          fi
+
+          revision=$fork_head
+          if [[ $upstream != "$base" ]]; then
+            if git merge-base --is-ancestor "$upstream" "$base"; then
+              echo 'Upstream moved back to an older commit. Check the upstream branch before syncing.' >&2
+              exit 1
+            fi
+            if ! merged=$(git merge-tree --write-tree --merge-base="$base" "$fork_head" "$upstream"); then
+              printf '%s\n' "$merged" >&2
+              echo 'The fork branch has a merge conflict with the new upstream export.' >&2
+              exit 1
+            fi
+            tree=${merged%%$'\n'*}
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            revision=$(git commit-tree "$tree" -p "$fork_head" -p "$upstream" -m "$marker")
+            git push origin "$revision:$fork_ref"
+          fi
+
+          printf 'Fork revision %s includes upstream %s.\n' "$revision" "$upstream"
+          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
+
+      - name: Queue a build when the fork revision has no published image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ steps.sync.outputs.revision }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/zeko369/executor-selfhost:v2-$REVISION"
+          if result=$(docker buildx imagetools inspect "$image" 2>&1); then
+            printf 'Image already published for %s.\n' "$REVISION"
+            exit 0
+          fi
+          case "$result" in
+            *'not found'*) ;;
+            *) printf '%s\n' "$result" >&2; exit 1 ;;
+          esac
+
+          remote_head=$(git ls-remote --exit-code origin refs/heads/zeko-v2 | cut -f1)
+          if [[ $remote_head != "$REVISION" ]]; then
+            echo 'The fork advanced during the sync. Its newer revision will be handled on the next run.'
+            exit 0
+          fi
+          active=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/personal-selfhost.yml/runs" \
+            -f head_sha="$REVISION" -F per_page=20 \
+            --jq '[.workflow_runs[] | select(.status != "completed")] | length')
+          if [[ $active == 0 ]]; then
+            gh workflow run personal-selfhost.yml --repo "$GITHUB_REPOSITORY" --ref zeko-v2
+          else
+            printf 'Image build already running for %s.\n' "$REVISION"
+          fi
