@@ -146,6 +146,15 @@ export interface ToolCatalog<R = never> {
   readonly describe?:
     | ((name: string) => Effect.Effect<McpSchema.Tool | undefined, McpSchema.InternalError, R>)
     | undefined;
+  /**
+   * The tools `list` answers, read without their schemas, for a catalog with `describe`:
+   * Executor's own listings carry only summaries, so a catalog that keeps its tools' schemas
+   * apart (an OpenAPI document's) answers them without building a schema. Its failures are
+   * `list`'s. Default: `list`.
+   */
+  readonly summaries?:
+    | Effect.Effect<ReadonlyArray<McpSchema.Tool>, McpSchema.McpErrorBase, R>
+    | undefined;
 }
 
 export type ApprovalAnswer = Parts.ApprovalAnswer;
@@ -183,6 +192,7 @@ interface RegisteredCatalog {
   readonly describe:
     | ((name: string) => Effect.Effect<McpSchema.Tool | undefined, McpSchema.InternalError>)
     | undefined;
+  readonly summaries: Effect.Effect<ReadonlyArray<McpSchema.Tool>, McpSchema.McpErrorBase>;
 }
 
 /** The catalogs of one server. Only `layerHttpRequestScoped` from `apps` provides it. */
@@ -202,7 +212,8 @@ export class ToolCatalogs extends Context.Service<
 /**
  * Serve tools the server reads on each request, beside the tools registered
  * with `toolkit`. `list` runs on every `tools/list`, after the registered
- * tools; a listed tool whose name is taken is left out with a warning. `call`
+ * tools, at once with the server's other catalogs, which keep their order in
+ * the listing; a listed tool whose name is taken is left out with a warning. `call`
  * runs on a `tools/call` no registered tool answers, in the order catalogs
  * were registered, without listing first; when none answers, the call fails as
  * for an unknown tool. Both run inside the HTTP request, so `Session.current`
@@ -495,6 +506,9 @@ export const toolCatalog = <R>(
       catalogs.entries.push({
         name: catalog.name,
         list: provided(catalog.list),
+        summaries: provided(
+          describe === undefined ? catalog.list : (catalog.summaries ?? catalog.list),
+        ),
         call: (name, args) => provided(catalog.call(name, args)),
         approval: (name, args) =>
           approval === undefined ? Effect.succeed(undefined) : provided(approval(name, args)),
@@ -1083,28 +1097,30 @@ export const layerHttpRequestScoped = <
             Effect.gen(function* () {
               if (listsTools) {
                 if (declaresUserAccounts) found.unlinked = yield* Accounts.callerUnlinked;
-                const listed = yield* Effect.forEach(entries, (entry, index) =>
-                  entry.list.pipe(
-                    defectAsFailure("tool", entry.name ?? `catalog-${index + 1}`),
-                    Effect.map((tools) => ({
-                      tools:
-                        entry.describe !== undefined && executorListing
-                          ? tools.map(summarised)
-                          : tools,
-                      unavailable: [] as Array<UnavailablePart>,
-                    })),
-                    Effect.catch((error) =>
-                      error.code === CALLER_REQUIRED_ERROR_CODE
-                        ? Effect.fail(error)
-                        : Effect.succeed({
-                            tools: [] as ReadonlyArray<McpSchema.Tool>,
-                            unavailable: [
-                              unavailablePart(error, entry.name ?? `catalog-${index + 1}`),
-                            ],
-                            error,
-                          }),
+                const summarising = (entry: RegisteredCatalog) =>
+                  entry.describe !== undefined && executorListing;
+                const listed = yield* Effect.forEach(
+                  entries,
+                  (entry, index) =>
+                    (summarising(entry) ? entry.summaries : entry.list).pipe(
+                      defectAsFailure("tool", entry.name ?? `catalog-${index + 1}`),
+                      Effect.map((tools) => ({
+                        tools: summarising(entry) ? tools.map(summarised) : tools,
+                        unavailable: [] as Array<UnavailablePart>,
+                      })),
+                      Effect.catch((error) =>
+                        error.code === CALLER_REQUIRED_ERROR_CODE
+                          ? Effect.fail(error)
+                          : Effect.succeed({
+                              tools: [] as ReadonlyArray<McpSchema.Tool>,
+                              unavailable: [
+                                unavailablePart(error, entry.name ?? `catalog-${index + 1}`),
+                              ],
+                              error,
+                            }),
+                      ),
                     ),
-                  ),
+                  { concurrency: "unbounded" },
                 );
                 const firstFailure = listed.find((part) => "error" in part);
                 const nothingElseListed =
@@ -1446,11 +1462,7 @@ export const layerHttpRequestScoped = <
                 const neverRead = Effect.fail(
                   new McpSchema.InternalError({ message: "Never served" }),
                 );
-                const recordedUris = new Set(
-                  recorded.flatMap((entry) =>
-                    entry.kind === "resource" ? [entry.options.resource.uri] : [],
-                  ),
-                );
+                const servedUris = new Set(server.resources.map((entry) => entry.resource.uri));
                 if (listingFirst && listsResources)
                   yield* addResource({
                     resource: new McpSchema.Resource({
@@ -1475,7 +1487,7 @@ export const layerHttpRequestScoped = <
                   });
                 if (!listingFirst && found.resources !== undefined)
                   for (const resource of found.resources) {
-                    if (recordedUris.has(resource.uri)) continue;
+                    if (servedUris.has(resource.uri)) continue;
                     yield* addResource({
                       resource,
                       annotations: Context.empty(),
@@ -1495,7 +1507,7 @@ export const layerHttpRequestScoped = <
                 if (
                   method === "resources/read" &&
                   uri !== "" &&
-                  !recordedUris.has(uri) &&
+                  !servedUris.has(uri) &&
                   !readsSkill
                 ) {
                   let read: McpSchema.ReadResourceResult | undefined;

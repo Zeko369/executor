@@ -30,9 +30,14 @@ import type {
 } from "@executor-js/sdk/core";
 import type { ElicitationHandler, ElicitationResponse } from "apps/contracts";
 import { Context, type Effect } from "effect";
+import type { McpCallAudience } from "./mcp-apps.ts";
 
 export interface PerTool {
   readonly perTool?: true | undefined;
+}
+
+export interface AppOnly {
+  readonly appOnly?: true | undefined;
 }
 
 export interface SkillsUnavailable {
@@ -89,6 +94,18 @@ export interface NativePage {
   readonly _meta?: Readonly<Record<string, unknown>> | undefined;
 }
 
+export type NativeObject = Readonly<Record<string, unknown>>;
+
+export interface NativeListing {
+  readonly app: string;
+  readonly slug: string;
+  readonly items: ReadonlyArray<NativeObject>;
+}
+
+export type NativeAnswer =
+  | { readonly result: NativeObject }
+  | { readonly error: { readonly code: number; readonly message: string } };
+
 export interface NativeApps<E extends Error> {
   readonly declared: Effect.Effect<ReadonlyArray<NativeApp>, E>;
   readonly visible: Effect.Effect<ReadonlySet<string>, E>;
@@ -96,6 +113,25 @@ export interface NativeApps<E extends Error> {
     readonly slug: string;
     readonly uri: string;
   }) => Effect.Effect<ReadonlyArray<NativePage> | undefined, E>;
+  readonly served: Effect.Effect<ReadonlyArray<{ readonly app: string; readonly slug: string }>, E>;
+  readonly resources: Effect.Effect<ReadonlyArray<NativeListing>, E>;
+  readonly resourceTemplates: Effect.Effect<ReadonlyArray<NativeListing>, E>;
+  readonly prompts: Effect.Effect<ReadonlyArray<NativeListing>, E>;
+  readonly readResource: (input: {
+    readonly slug: string;
+    readonly uri: string;
+  }) => Effect.Effect<NativeAnswer | undefined, E>;
+  readonly getPrompt: (input: {
+    readonly slug: string;
+    readonly name: string;
+    readonly arguments?: Readonly<Record<string, string>> | undefined;
+  }) => Effect.Effect<NativeAnswer | undefined, E>;
+  readonly complete: (input: {
+    readonly slug: string;
+    readonly name: string;
+    readonly argument: { readonly name: string; readonly value: string };
+    readonly context?: { readonly arguments?: Readonly<Record<string, string>> } | undefined;
+  }) => Effect.Effect<NativeAnswer | undefined, E>;
 }
 
 export interface McpBackend<E extends Error> {
@@ -173,6 +209,7 @@ export interface McpCall {
   readonly caller: string;
   readonly approval: McpApprovalMode;
   readonly origin: McpCallOrigin;
+  readonly audience: McpCallAudience;
   readonly path: string;
   readonly stopping: () => boolean;
   readonly insist: (requestId: string) => void;

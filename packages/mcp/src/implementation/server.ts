@@ -6,6 +6,7 @@ import {
   Exit,
   Layer,
   Match,
+  Option,
   Schema,
   Stream,
   Tracer,
@@ -31,13 +32,45 @@ import { skillCatalog } from "./skill-catalog.ts";
 import { eventsHandler } from "./events.ts";
 import { withOperationSpan } from "./telemetry.ts";
 import { makeNativeApps } from "./native-apps.ts";
+import { type CatalogListing, CurrentCatalogListing, makeNativeCatalog } from "./native-catalog.ts";
 
-const nativeMethods = new Set(["tools/list", "tools/call", "resources/read"]);
+const NativeRequest = Schema.fromJsonString(
+  Schema.Struct({
+    method: Schema.String,
+    params: Schema.optional(
+      Schema.Struct({
+        name: Schema.optional(Schema.Unknown),
+        uri: Schema.optional(Schema.Unknown),
+      }),
+    ),
+  }),
+);
+const decodeNativeRequest = Schema.decodeUnknownOption(NativeRequest);
 
-const registersNative = (body: string) => {
-  const method = /"method"\s*:\s*"([^"]+)"/u.exec(body)?.[1];
-  return method !== undefined && nativeMethods.has(method);
+const registersNative = (
+  body: string,
+  known: { readonly tool: (name: string) => boolean; readonly page: (uri: string) => boolean },
+) => {
+  const request = decodeNativeRequest(body);
+  if (Option.isNone(request))
+    return /"method"\s*:\s*"(?:tools\/list|tools\/call|resources\/read)"/u.test(body);
+  const { method, params } = request.value;
+  if (method === "tools/list") return true;
+  if (method === "tools/call")
+    return (
+      typeof params?.name !== "string" || (params.name.includes(".") && !known.tool(params.name))
+    );
+  if (method === "resources/read")
+    return typeof params?.uri !== "string" || !known.page(params.uri);
+  return false;
 };
+const RequestMessage = Schema.fromJsonString(
+  Schema.Struct({
+    method: Schema.String,
+    params: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  }),
+);
+const decodeRequestMessage = Schema.decodeUnknownOption(RequestMessage);
 
 const observeExecution =
   (name: "mcp.execute" | "mcp.call" | "mcp.resume") =>
@@ -199,7 +232,7 @@ export const makeMcp = (options: McpOptions) =>
             Effect.flatMap(({ id, sessionId }) => {
               const program = callTools({ calls: { path, input } });
               if (mode === "native")
-                return executeNative(executions, id, options.backend, program, "client");
+                return executeNative(executions, id, options.backend, program, "client", "app");
               const run = executions.execute(
                 id,
                 options.backend,
@@ -207,6 +240,7 @@ export const makeMcp = (options: McpOptions) =>
                 "result",
                 approval,
                 "call",
+                "app",
               );
               return mode === "browser" && delivery !== undefined
                 ? Effect.flatMap(run, (result) => withLink(result, sessionId, delivery))
@@ -215,13 +249,29 @@ export const makeMcp = (options: McpOptions) =>
             observeExecution("mcp.call"),
           );
         const native = options.backend.nativeApps;
-        const nativeRegistration: { current: Effect.Effect<void> } = { current: Effect.void };
+        const nativeRegistration: {
+          current: Effect.Effect<void>;
+          known: {
+            readonly tool: (name: string) => boolean;
+            readonly page: (uri: string) => boolean;
+          };
+        } = { current: Effect.void, known: { tool: () => false, page: () => false } };
+        const catalogPreparation: {
+          current: (
+            method: string,
+            params: Readonly<Record<string, unknown>>,
+          ) => Effect.Effect<CatalogListing | undefined>;
+        } = { current: () => Effect.succeed(undefined) };
         const nativeLayer =
           native === undefined
             ? Layer.empty
             : Layer.effectDiscard(
-                Effect.map(makeNativeApps({ native, call: nativeCall }), (made) => {
+                Effect.gen(function* () {
+                  const made = yield* makeNativeApps({ native, call: nativeCall });
                   nativeRegistration.current = made.register;
+                  nativeRegistration.known = made.known;
+                  const catalog = yield* makeNativeCatalog(native);
+                  catalogPreparation.current = catalog.prepare;
                 }),
               );
         const toolkit =
@@ -397,15 +447,18 @@ export const makeMcp = (options: McpOptions) =>
         );
         if (native === undefined) return answer;
         return Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) =>
-          Effect.andThen(
-            request.method === "POST"
-              ? Effect.flatMap(
-                  Effect.orElseSucceed(request.text, () => ""),
-                  (body) => (registersNative(body) ? nativeRegistration.current : Effect.void),
-                )
-              : Effect.void,
-            answer,
-          ),
+          Effect.gen(function* () {
+            if (request.method !== "POST") return yield* answer;
+            const body = yield* Effect.orElseSucceed(request.text, () => "");
+            if (registersNative(body, nativeRegistration.known)) yield* nativeRegistration.current;
+            const message = decodeRequestMessage(body);
+            if (Option.isNone(message)) return yield* answer;
+            const { method, params } = message.value;
+            const listing = yield* catalogPreparation.current(method, params ?? {});
+            return yield* listing === undefined
+              ? answer
+              : Effect.provideService(answer, CurrentCatalogListing, listing);
+          }),
         );
       }).pipe(
         Effect.updateContext((context: Context.Context<Scope.Scope>) =>
