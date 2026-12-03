@@ -432,6 +432,7 @@ export function AppDetailPage({
       {...(nextFormat ? { shown: newFormatSections } : {})}
       canInspectSource={canManage}
       sourceDisabledReason={sourceReason}
+      mobileBackOnly
       back={
         <Link
           to="/org/$organizationSlug/apps"
@@ -439,7 +440,6 @@ export function AppDetailPage({
           aria-label="Back to apps"
         >
           <HugeiconsIcon icon={ArrowLeft02Icon} size={15} aria-hidden />
-          Apps
         </Link>
       }
       actions={

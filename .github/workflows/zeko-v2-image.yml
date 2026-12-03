@@ -1,0 +1,44 @@
+name: Build Executor v2 self-host image
+
+on:
+  push:
+    branches: [zeko-v2]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    if: github.repository == 'Zeko369/executor'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build and verify
+        env:
+          IMAGE: ghcr.io/zeko369/executor-selfhost
+        run: |
+          set -euo pipefail
+          version="$(jq -er .version apps/cli/package.json)+zeko.${GITHUB_SHA:0:12}"
+          image="$IMAGE:v2-$GITHUB_SHA"
+          docker build --file apps/hosted/self-host/Dockerfile \
+            --build-arg "EXECUTOR_BUILD_VERSION=$version" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$version" \
+            --tag "$image" .
+          docker run --detach --name executor-smoke --publish 127.0.0.1:4400:4400 "$image"
+          trap 'docker logs executor-smoke; docker rm --force --volumes executor-smoke' EXIT
+          curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 2 \
+            http://127.0.0.1:4400/health
+      - name: Publish image by commit
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/zeko369/executor-selfhost
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:v2-$GITHUB_SHA"

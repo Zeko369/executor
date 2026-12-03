@@ -30,9 +30,6 @@
   - 'button "Organization: <team>"': <team>
   - 'button "Account: <person>"': <person>
 - main:
-  - link "Back to apps":
-    - /url: /org/<team-slug>/apps
-    - text: Apps
   - heading "Greeter overview" [level=1]:
     - link "Greeter overview":
       - /url: /org/<team-slug>/apps/<id:2>

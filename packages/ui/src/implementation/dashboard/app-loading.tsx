@@ -341,18 +341,27 @@ export function AppDetailLoading({
 export function AppDetailPending({
   view,
   back,
+  mobileBackOnly,
   actions,
   selectedTool,
   accountAction,
 }: {
   readonly view: AppView;
   readonly back: ReactNode;
+  readonly mobileBackOnly?: boolean | undefined;
   readonly actions?: ReactNode;
   readonly selectedTool?: string | undefined;
   readonly accountAction?: ReactNode;
 }) {
   return (
-    <AppDetailLayout app={undefined} view={view} canInspectSource back={back} actions={actions}>
+    <AppDetailLayout
+      app={undefined}
+      view={view}
+      canInspectSource
+      back={back}
+      mobileBackOnly={mobileBackOnly}
+      actions={actions}
+    >
       <AppDetailLoading view={view} selectedTool={selectedTool} accountAction={accountAction} />
     </AppDetailLayout>
   );

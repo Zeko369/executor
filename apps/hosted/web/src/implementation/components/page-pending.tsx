@@ -1,6 +1,6 @@
 import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { FilterIcon } from "@hugeicons/core-free-icons";
+import { ArrowLeft02Icon, FilterIcon } from "@hugeicons/core-free-icons";
 import { useHydrated } from "@executor-js/ui/hooks/hydrated";
 import { OrganizationSettingsPending } from "./organization-settings-pending.tsx";
 import { AddAppBack } from "./add-app.tsx";
@@ -181,9 +181,14 @@ export function PagePending({
         }
         actions={<Skeleton className="h-9 w-28 max-[740px]:h-11" />}
         selectedTool={action === "setup" ? undefined : selected.tool}
+        mobileBackOnly
         back={
-          <Link to="/org/$organizationSlug/apps" params={{ organizationSlug }}>
-            Apps
+          <Link
+            to="/org/$organizationSlug/apps"
+            params={{ organizationSlug }}
+            aria-label="Back to apps"
+          >
+            <HugeiconsIcon icon={ArrowLeft02Icon} size={15} aria-hidden />
           </Link>
         }
       />

@@ -27,9 +27,6 @@
   - 'button "Organization: Lab"': Lab
   - 'button "Account: Lab Member"': Lab Member
 - main:
-  - link "Back to apps":
-    - /url: /org/executor/apps
-    - text: Apps
   - heading "Ledger overview" [level=1]:
     - link "Ledger overview":
       - /url: /org/executor/apps/<id:1>

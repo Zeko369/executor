@@ -27,9 +27,6 @@
   - 'button "Organization: Lab"': Lab
   - 'button "Account: Lab Administrator"': Lab Administrator
 - main:
-  - link "Back to apps":
-    - /url: /org/executor/apps
-    - text: Apps
   - heading "Vault overview" [level=1]:
     - link "Vault overview":
       - /url: /org/executor/apps/<id:5>

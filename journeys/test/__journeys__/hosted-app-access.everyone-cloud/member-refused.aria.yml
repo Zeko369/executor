@@ -30,9 +30,6 @@
   - 'button "Organization: <team>"': <team>
   - 'button "Account: <member>"': <member>
 - main:
-  - link "Back to apps":
-    - /url: /org/<team-slug>/apps
-    - text: Apps
   - heading "Loading app" [level=1]
   - navigation "App navigation":
     - text: Overview Accounts Tools Skills Workflows Schedules Webhooks
