@@ -31,10 +31,12 @@ jobs:
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.version=$version" \
             --tag "$image" .
-          docker run --detach --name executor-smoke --publish 127.0.0.1:4400:4400 "$image"
+          docker run --detach --init --name executor-smoke --publish 127.0.0.1:4400:4400 \
+            --env EXECUTOR_CATALOG_URL=off --env EXECUTOR_NO_UPDATE_CHECK=1 \
+            --env EXECUTOR_DISABLE_ANALYTICS=1 "$image"
           trap 'docker logs executor-smoke; docker rm --force --volumes executor-smoke' EXIT
-          curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 2 \
-            http://127.0.0.1:4400/health
+          curl --fail --silent --show-error --max-time 5 --retry 60 --retry-all-errors \
+            --retry-delay 2 --retry-max-time 130 http://127.0.0.1:4400/health
       - name: Publish image by commit
         env:
           GHCR_TOKEN: ${{ github.token }}
