@@ -2,7 +2,7 @@ import { expect } from "@effect/vitest";
 import { Effect } from "effect";
 import { journey } from "../src/implementation/harness.ts";
 import { deploy, hidden, noVersion, overview, source } from "../src/journeys/hosted-app.ts";
-import { openSignedIn, seeApp } from "./support/hosted.ts";
+import { appsPath, openSignedIn, seeApp } from "./support/hosted.ts";
 import { shareApp } from "./support/hosted-notebook.ts";
 import { appPath, createGreeter } from "./support/hosted-apps.ts";
 
@@ -16,6 +16,32 @@ for (const declaration of [noVersion.selfHost, noVersion.cloud])
       );
       const tree = yield* web.checkpoint("no-version");
       expect(tree).toContain("No version yet");
+      expect(tree).not.toContain('link "Back to apps"');
+
+      yield* web.act("resize to a narrow screen", (page) =>
+        page.setViewportSize({ width: 390, height: 844 }),
+      );
+      const [back, title, publish] = yield* web.read(
+        "read the mobile header positions",
+        async (page) => {
+          const main = page.getByRole("main");
+          return Promise.all([
+            main.getByRole("link", { name: "Back to apps", exact: true }).boundingBox(),
+            main.getByRole("heading", { name: "Greeter overview", exact: true }).boundingBox(),
+            main.getByRole("button", { name: "Publish", exact: true }).boundingBox(),
+          ]);
+        },
+      );
+      if (back === null || title === null || publish === null)
+        return yield* Effect.die(new Error("The mobile app header hides a control"));
+      expect(back.x + back.width).toBeLessThanOrEqual(title.x);
+      expect(title.x + title.width).toBeLessThanOrEqual(publish.x);
+      expect(publish.y).toBeLessThan(title.y + title.height);
+      expect(publish.y + publish.height).toBeGreaterThan(title.y);
+      yield* web.act("return to Apps with the keyboard", async (page) => {
+        await page.getByRole("link", { name: "Back to apps", exact: true }).press("Enter");
+        await page.waitForURL((url) => url.pathname === appsPath(hosted));
+      });
     }),
   );
 

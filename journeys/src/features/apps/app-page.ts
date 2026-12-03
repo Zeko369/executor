@@ -13,7 +13,7 @@ export const feature: Feature = {
   id: "apps.app-page",
   title: "App",
   summary:
-    "One app's page: an overview of its accounts, tools and source, with tabs for Accounts, Tools, Skills, Workflows, Schedules, Webhooks, Source, Versions and Settings.",
+    "One app's page: an overview of its accounts, tools and source, with tabs for Accounts, Tools, Skills, Workflows, Schedules, Webhooks, Source, Versions and Settings. The hosted app page shows a back arrow only on small screens, with Publish at the right of the same row.",
   reaches: [
     reach(
       "local-web",

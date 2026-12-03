@@ -9,5 +9,5 @@ index bcba2a75d8..ef9f5c71f5 100644
 -      canInspectSource={canManage}
 +      canInspectSource={true}
        sourceDisabledReason={sourceReason}
+       mobileBackOnly
        back={
-         <Link

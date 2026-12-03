@@ -649,7 +649,7 @@ Generated from the feature map in `journeys/src/features` by `bun run features`.
 ## apps.app-page
 
 - title: App
-- summary: One app's page: an overview of its accounts, tools and source, with tabs for Accounts, Tools, Skills, Workflows, Schedules, Webhooks, Source, Versions and Settings.
+- summary: One app's page: an overview of its accounts, tools and source, with tabs for Accounts, Tools, Skills, Workflows, Schedules, Webhooks, Source, Versions and Settings. The hosted app page shows a back arrow only on small screens, with Publish at the right of the same row.
 - surfaces: `local-web`, `cloud-web`, `self-host-web`, `local-api`, `cloud-api`, `self-host-api`
 - reach `local-web` 1: Sidebar › Apps › An app › Overview
 - reach `local-web` 1 web-route: `/apps/$appId`
