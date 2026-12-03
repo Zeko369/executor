@@ -3,6 +3,7 @@ name: Build Executor v2 self-host image
 on:
   push:
     branches: [zeko-v2]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -10,7 +11,7 @@ permissions:
 
 jobs:
   image:
-    if: github.repository == 'Zeko369/executor'
+    if: github.repository == 'Zeko369/executor' && github.ref == 'refs/heads/zeko-v2'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
