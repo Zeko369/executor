@@ -23,6 +23,7 @@ type NativeAppsOf = NonNullable<McpBackend<Error>["nativeApps"]>;
 import { annotateSkillRead, executorIntro } from "@executor-js/app-templates/executor";
 import {
   ElicitationFailed,
+  eventRelayUrl,
   resolveLinkedAccounts,
   type AppId,
   type VersionId,
@@ -31,7 +32,13 @@ import {
 } from "@executor-js/sdk/core";
 import { appVersion, versionRequirementAccounts } from "./app-accounts.ts";
 import { localOwner } from "./owners.ts";
-import { appListOf, appsHostBackend, appsHostPlane } from "@executor-js/apps-host";
+import {
+  appListOf,
+  appsHostBackend,
+  appsHostPlane,
+  declaredEventTypes,
+} from "@executor-js/apps-host";
+import { withRequestLookups } from "@executor-js/apps-host/portable";
 import { localAppsHostCalls } from "./apps-host.ts";
 import { SqlClient } from "effect/sql";
 import { Context, Effect, Schema } from "effect";
@@ -51,6 +58,8 @@ const grantedBackend = (sql: SqlClient.SqlClient, executor: Executor, principal:
         subject: principal,
       }),
     unsubscribeEvent: ({ key }) => executor.events.unsubscribe({ ...key, principal }),
+    eventDefinitions: () =>
+      Effect.flatMap(appListOf(executor)({}), (apps) => declaredEventTypes(executor, apps)),
     listSkills: (input, options) => executor.skills.list(input, options),
     bundleSkills: (input, options) => executor.skills.bundle(input, options),
     readSkill: (input) => executor.skills.read(input),
@@ -75,6 +84,7 @@ export const localMcpBackend = <G extends Error>(
   executor: Executor,
   principal: string,
   current: Effect.Effect<Grant, G>,
+  origin?: string,
 ): McpBackend<Error | G | GrantForbidden> => {
   const restricted = restrictMcpBackend<Error, G>(
     grantedBackend(sql, executor, principal),
@@ -127,7 +137,12 @@ export const localMcpBackend = <G extends Error>(
   };
   return appsHostPlane(executor) === undefined
     ? local
-    : appsHostBackend(executor, local, localAppsHostCalls(current));
+    : appsHostBackend(executor, local, {
+        ...localAppsHostCalls(current),
+        ...(origin === undefined
+          ? {}
+          : { eventRelayUrl: (subscription: string) => eventRelayUrl(origin, subscription) }),
+      });
 };
 
 export const localMcp = (
@@ -196,10 +211,10 @@ export const localMcp = (
         searchableTools: (input, options) =>
           Effect.flatMap(RequestBackend, (b) => b.searchableTools(input, options)),
         searchTools: (input) => Effect.flatMap(RequestBackend, (b) => b.searchTools(input)),
+        eventDefinitions: () =>
+          Effect.flatMap(RequestBackend, (b) => b.eventDefinitions?.() ?? Effect.succeed([])),
         ...(appsPlatform
           ? {
-              eventDefinitions: () =>
-                Effect.flatMap(RequestBackend, (b) => b.eventDefinitions?.() ?? Effect.succeed([])),
               describeTool: (
                 input: Parameters<NonNullable<McpBackend<Error>["describeTool"]>>[0],
               ) =>
@@ -317,8 +332,9 @@ export const localMcp = (
         address,
       );
       const grant = yield* current;
-      const backend = localMcpBackend(sql, executor, grant.id, current);
+      const backend = localMcpBackend(sql, executor, grant.id, Effect.succeed(grant), oauth.origin);
       return yield* host.http.pipe(
+        appsPlatform ? withRequestLookups : (effect) => effect,
         Effect.provideService(RequestBackend, backend),
         Effect.provideService(Caller, grant.id),
         Effect.provideService(Mode, grant.target.kind === "mcp" ? grant.target.mode : undefined),

@@ -36,9 +36,9 @@ Generated from the feature map in `journeys/src/features` by `bun run features`.
 - claimed self-host web routes: 32
 - claimed docs routes: 2
 - claimed marketing routes: 6
-- claimed local HTTP endpoints: 211
-- claimed Cloud HTTP endpoints: 175
-- claimed self-host HTTP endpoints: 142
+- claimed local HTTP endpoints: 212
+- claimed Cloud HTTP endpoints: 182
+- claimed self-host HTTP endpoints: 143
 - claimed CLI commands: 38
 - claimed MCP tools: 6
 - claimed IPC channels: 9
@@ -1216,6 +1216,7 @@ Generated from the feature map in `journeys/src/features` by `bun run features`.
 - reach `local-web` 1 http: `* /api/webhooks/:appId/:subscriptionId`
 - reach `local-web` 1 http: `GET /dashboard/api/apps/:app/webhook-sources`
 - reach `local-web` 1 http: `GET /dashboard/api/apps/:app/webhooks`
+- reach `local-web` 1 http: `POST /api/events/relay/:subscriptionId`
 - reach `local-web` 1 http: `POST /dashboard/api/apps/:app/webhooks/:subscription/reconcile`
 - reach `local-web` 1 http: `PUT /dashboard/api/apps/:app/webhook-sources/:account/config`
 - reach `cloud-web` 1: An app › Webhooks
@@ -1223,6 +1224,7 @@ Generated from the feature map in `journeys/src/features` by `bun run features`.
 - reach `cloud-web` 1 http: `* /api/webhooks/:appId/:subscriptionId`
 - reach `cloud-web` 1 http: `GET /api/organizations/:organization/apps/:app/webhook-sources`
 - reach `cloud-web` 1 http: `GET /api/organizations/:organization/apps/:app/webhooks`
+- reach `cloud-web` 1 http: `POST /api/events/relay/:subscriptionId`
 - reach `cloud-web` 1 http: `POST /api/organizations/:organization/apps/:app/webhooks/:subscription/reconcile`
 - reach `cloud-web` 1 http: `PUT /api/organizations/:organization/apps/:app/webhook-sources/:account/config`
 - reach `self-host-web` 1: An app › Webhooks
@@ -1230,6 +1232,7 @@ Generated from the feature map in `journeys/src/features` by `bun run features`.
 - reach `self-host-web` 1 http: `* /api/webhooks/:appId/:subscriptionId`
 - reach `self-host-web` 1 http: `GET /api/organizations/:organization/apps/:app/webhook-sources`
 - reach `self-host-web` 1 http: `GET /api/organizations/:organization/apps/:app/webhooks`
+- reach `self-host-web` 1 http: `POST /api/events/relay/:subscriptionId`
 - reach `self-host-web` 1 http: `POST /api/organizations/:organization/apps/:app/webhooks/:subscription/reconcile`
 - reach `self-host-web` 1 http: `PUT /api/organizations/:organization/apps/:app/webhook-sources/:account/config`
 - reach `local-api` 1: Call the local HTTP API with the server's API key
@@ -1381,13 +1384,20 @@ Generated from the feature map in `journeys/src/features` by `bun run features`.
 - reach `local-web` 1 http: `* /mcp`
 - reach `local-web` 1 http: `GET /.well-known/oauth-authorization-server`
 - reach `local-web` 1 http: `GET /.well-known/oauth-protected-resource/mcp`
-- reach `cloud-web` 1: Add Executor in an MCP client › Connect to Executor › Organization, Access, Approvals › Connect
-- reach `cloud-web` 1 web-route: `/mcp/authorize`
-- reach `cloud-web` 1 http: `* /api/auth/*`
-- reach `cloud-web` 1 http: `* /mcp`
-- reach `cloud-web` 1 http: `* /org/:organization/mcp`
-- reach `cloud-web` 1 http: `GET /.well-known/oauth-authorization-server`
-- reach `cloud-web` 1 http: `GET /.well-known/oauth-protected-resource/mcp`
+- reach `cloud-web` 1: Add Executor in an MCP client that signs in only on the issuer's own origin › Connect to Executor › Organization, Access, Approvals › Connect
+- reach `cloud-web` 1 http: `* /api/auth/oauth2/authorize`
+- reach `cloud-web` 1 http: `* /api/auth/oauth2/device-authorization`
+- reach `cloud-web` 1 http: `* /api/auth/oauth2/introspect`
+- reach `cloud-web` 1 http: `* /api/auth/oauth2/register`
+- reach `cloud-web` 1 http: `* /api/auth/oauth2/revoke`
+- reach `cloud-web` 1 http: `* /api/auth/oauth2/token`
+- reach `cloud-web` 2: Add Executor in an MCP client › Connect to Executor › Organization, Access, Approvals › Connect
+- reach `cloud-web` 2 web-route: `/mcp/authorize`
+- reach `cloud-web` 2 http: `* /api/auth/*`
+- reach `cloud-web` 2 http: `* /mcp`
+- reach `cloud-web` 2 http: `* /org/:organization/mcp`
+- reach `cloud-web` 2 http: `GET /.well-known/oauth-authorization-server`
+- reach `cloud-web` 2 http: `GET /.well-known/oauth-protected-resource/mcp`
 - reach `self-host-web` 1: Add Executor in an MCP client › Connect to Executor › Organization, Access, Approvals › Connect
 - reach `self-host-web` 1 web-route: `/mcp/authorize`
 - reach `self-host-web` 1 http: `* /api/auth/*`

@@ -29,6 +29,7 @@ import {
   AppId,
   CurrentActor,
   OwnerId,
+  eventRelayUrl,
   requestRejections,
   type App,
   type Executor,
@@ -281,24 +282,30 @@ class CallerUnknown extends Schema.TaggedError<CallerUnknown>()("CallerUnknown",
 type HostedCaller = Effect.Success<Parameters<McpBackendExtender>[1]["caller"]>;
 
 const withAccount = (sql: SqlClient.SqlClient, caller: HostedCaller) =>
-  Effect.gen(function* () {
-    const rows = yield* sql<{
-      readonly name: string | null;
-      readonly email: string | null;
-    }>`select name, email from "user" where id = ${caller.user.id}`.pipe(
-      Effect.mapError(() => new CallerUnknown()),
-    );
-    const account = rows[0];
-    return {
-      user: {
-        id: caller.user.id,
-        ...(account?.name == null ? {} : { name: account.name }),
-        ...(account?.email == null ? {} : { email: account.email }),
-      },
-      organization: caller.organization,
-      role: caller.role,
-    };
-  });
+  caller.user.name !== undefined && caller.user.email !== undefined
+    ? Effect.succeed({
+        user: { id: caller.user.id, name: caller.user.name, email: caller.user.email },
+        organization: caller.organization,
+        role: caller.role,
+      })
+    : Effect.gen(function* () {
+        const rows = yield* sql<{
+          readonly name: string | null;
+          readonly email: string | null;
+        }>`select name, email from "user" where id = ${caller.user.id}`.pipe(
+          Effect.mapError(() => new CallerUnknown()),
+        );
+        const account = rows[0];
+        return {
+          user: {
+            id: caller.user.id,
+            ...(account?.name == null ? {} : { name: account.name }),
+            ...(account?.email == null ? {} : { email: account.email }),
+          },
+          organization: caller.organization,
+          role: caller.role,
+        };
+      });
 
 const newFormatMethods = [
   "listApps",
@@ -312,19 +319,27 @@ const newFormatMethods = [
   "resumeInvocation",
   "resumeLostQuestion",
   "authorizeElicitation",
+  "subscribeEvent",
+  "unsubscribeEvent",
 ] as const;
 
 type Method = (...args: ReadonlyArray<unknown>) => Effect.Effect<unknown, unknown>;
 
 export const selfHostMcpExtension =
-  (sql: SqlClient.SqlClient): McpBackendExtender =>
+  (sql: SqlClient.SqlClient, origin: string): McpBackendExtender =>
   (backend, request) => {
     let built: Record<string, Method | undefined> | undefined;
     const gateway = Effect.suspend(() =>
       built !== undefined
         ? Effect.succeed(built)
-        : Effect.map(request.executor, (executor) => {
-            built = appsHostBackend(executor, backend, {
+        : Effect.gen(function* () {
+            const executor = yield* request.executor;
+            // external: one backend per request, so the caller's name and email are
+            // read once rather than on each app operation.
+            const caller = yield* Effect.cached(
+              Effect.flatMap(request.caller, (caller) => withAccount(sql, caller)),
+            );
+            const extended = appsHostBackend(executor, backend, {
               restrict: (backend) => backend,
               admit: (app) => request.admit(AppId.make(app)),
               unversioned: (app) => request.unversioned(AppId.make(app)),
@@ -333,9 +348,11 @@ export const selfHostMcpExtension =
               recordResume: request.recordResume,
               pins: (app) => request.pins(AppId.make(app)),
               listing: "backend",
-              caller: Effect.flatMap(request.caller, (caller) => withAccount(sql, caller)),
+              eventRelayUrl: (subscription) => eventRelayUrl(origin, subscription),
+              caller,
             }) as unknown as Record<string, Method | undefined>;
-            return built;
+            built = extended;
+            return extended;
           }),
     );
     const through =

@@ -149,12 +149,15 @@ export {
 
 export { browserTelemetry } from "./implementation/telemetry.ts";
 
-export { hostedWebhookCallback } from "./implementation/webhooks.ts";
+export { hostedEventRelayCallback, hostedWebhookCallback } from "./implementation/webhooks.ts";
 export { browserMcpRequest, hostedMcpApproval } from "./implementation/mcp-approvals.ts";
 
 export { makeOrganizationIcons } from "./implementation/organization-icons.ts";
 
-export { resolveOrganizationReference } from "./implementation/organization-reference.ts";
+export {
+  lookupOrganization,
+  resolveOrganizationReference,
+} from "./implementation/organization-reference.ts";
 
 export * from "./contracts/schedules.ts";
 export { makeScheduledAuthority } from "./implementation/schedules.ts";

@@ -58,6 +58,12 @@ http cloud * /api/auth/callback  connections.legacy-urls
 http cloud * /api/auth/login  connections.legacy-urls
 http cloud * /api/auth/logout  connections.legacy-urls
 http cloud * /api/auth/me  connections.legacy-urls
+http cloud * /api/auth/oauth2/authorize  connections.authorize-client
+http cloud * /api/auth/oauth2/device-authorization  connections.authorize-client
+http cloud * /api/auth/oauth2/introspect  connections.authorize-client
+http cloud * /api/auth/oauth2/register  connections.authorize-client
+http cloud * /api/auth/oauth2/revoke  connections.authorize-client
+http cloud * /api/auth/oauth2/token  connections.authorize-client
 http cloud * /api/email/unsubscribe  profile.email-preferences
 http cloud * /api/organizations/:organization/:first/*  not a feature, internal: Hands a request for a path today's API does not serve to the new-format twin when the caller acts for an organisation named in EXECUTOR_APPS_PLATFORM_ORGANIZATIONS; every other request is answered not found, as before.
 http cloud * /api/webhooks/:appId/:subscriptionId  automation.webhooks
@@ -226,6 +232,7 @@ http cloud PATCH /api/organizations/:organization/groups/:group  organizations.g
 http cloud PATCH /api/organizations/:organization/oauth-clients/:client  accounts.oauth-clients
 http cloud POST /api/:channel/submit  not a feature, telemetry: The analytics proxy and the browser error tunnel of the website and dashboard.
 http cloud POST /api/dashboard/batch  not a feature, internal: The dashboard batches its reads into one request here.
+http cloud POST /api/events/relay/:subscriptionId  automation.webhooks
 http cloud POST /api/internal/app-domains/drain  not a feature, internal: Controls the Worker's scheduled jobs and app-domain stack call with a shared secret.
 http cloud POST /api/internal/app-domains/resume  not a feature, internal: Controls the Worker's scheduled jobs and app-domain stack call with a shared secret.
 http cloud POST /api/internal/jobs/:job  not a feature, internal: Controls the Worker's scheduled jobs and app-domain stack call with a shared secret.
@@ -467,6 +474,7 @@ http local POST /api/apps/:app/deploy  apps.deploy, skills.edit-skills
 http local POST /api/apps/:app/publication  publishing.publish
 http local POST /api/apps/copies  apps.copy-app
 http local POST /api/desktop/oauth-returns  accounts.connect-oauth
+http local POST /api/events/relay/:subscriptionId  automation.webhooks
 http local POST /auth/exchange  local.open-dashboard
 http local POST /auth/pair  local.open-dashboard
 http local POST /dashboard/api/accounts/:account/health  accounts.manage-account
@@ -652,6 +660,7 @@ http self-host POST /_executor/api/subscribe  apps.app-ui
 http self-host POST /_executor/api/telemetry/logs  not a feature, telemetry: Browser telemetry an app's page sends.
 http self-host POST /_executor/api/telemetry/traces  not a feature, telemetry: Browser telemetry an app's page sends.
 http self-host POST /api/dashboard/batch  not a feature, internal: The dashboard batches its reads into one request here.
+http self-host POST /api/events/relay/:subscriptionId  automation.webhooks
 http self-host POST /api/mcp/approvals/:requestId  approvals.agent-approvals
 http self-host POST /api/oauth/callback/resolve  accounts.connect-oauth
 http self-host POST /api/organizations/:organization/accounts/:account/health  accounts.manage-account

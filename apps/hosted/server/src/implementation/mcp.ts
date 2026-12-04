@@ -1,4 +1,4 @@
-import { appListOf } from "@executor-js/apps-host/portable";
+import { appListOf, declaredEventTypes } from "@executor-js/apps-host/portable";
 import { CurrentPolicy } from "../contracts/authorization.ts";
 import {
   CurrentUsage,
@@ -9,14 +9,9 @@ import { McpSchema } from "effect/ai";
 import { authorizeApp, authorizeSavedTool, authorizeTool } from "./authorization.ts";
 import { callerLinkedAccounts, linkedAccounts } from "./app-accounts.ts";
 import { GrantForbidden, policyPins, untargetedLinkRefusal } from "@executor-js/mcp-auth";
-import {
-  permitsApp,
-  permittedAppIds,
-  permittedToolAppIds,
-  requiresToolMetadata,
-} from "@executor-js/authorization";
+import { permitsApp, permittedAppIds, permittedToolAppIds } from "@executor-js/authorization";
 import { GroupDatabase } from "../contracts/groups.ts";
-import { CurrentUserId } from "../contracts/auth.ts";
+import { CurrentUserId, CurrentUserProfile } from "../contracts/auth.ts";
 import {
   policyDatabase,
   resourceAuthorityForAppsWithLinks,
@@ -72,6 +67,7 @@ export const hostedMcpBackend = Effect.gen(function* () {
   const sdk = yield* HostedExecutor;
   const database = yield* GroupDatabase;
   const user = yield* CurrentUserId;
+  const profile = yield* CurrentUserProfile;
   const grant = yield* CurrentMcpGrant;
   const session = yield* CurrentMcpSession;
   const background = yield* HostedBackground;
@@ -94,6 +90,7 @@ export const hostedMcpBackend = Effect.gen(function* () {
     Context.add(CurrentPolicy, policy),
     Context.add(GroupDatabase, database),
     Context.add(CurrentUserId, user),
+    Context.add(CurrentUserProfile, profile),
     Context.add(HostedBackground, background),
   );
   const observe = <A, E, R>(
@@ -281,9 +278,7 @@ export const hostedMcpBackend = Effect.gen(function* () {
     Effect.gen(function* () {
       const owner = yield* currentOwner;
       const executor = yield* sdk;
-      const ahead = yield* SelectionReadAhead;
-      const read =
-        ahead !== undefined && !requiresToolMetadata(policy.tools, input.app) ? ahead : undefined;
+      const read = yield* SelectionReadAhead;
       const { version, accounts, kind } = yield* checkedToolCall(
         executor,
         owner,
@@ -337,6 +332,10 @@ export const hostedMcpBackend = Effect.gen(function* () {
         const { principal } = yield* subscriber;
         yield* (yield* sdk).events.unsubscribe({ ...key, principal });
       }).pipe((work) => observe("unsubscribeEvent", work)),
+    eventDefinitions: () =>
+      Effect.gen(function* () {
+        return yield* declaredEventTypes(yield* sdk, yield* discoveryApps);
+      }).pipe((work) => observe("eventDefinitions", work, "read")),
     listSkills: (input, options) =>
       observe("listSkills", grantRefusal(listAppSkills(input, options)), "read"),
     bundleSkills: (input, options) =>
@@ -450,7 +449,10 @@ export const hostedMcpBackend = Effect.gen(function* () {
     caller: Effect.gen(function* () {
       if (user === undefined) return yield* new OrganizationForbidden();
       return {
-        user: { id: user },
+        user: {
+          id: user,
+          ...(profile === undefined ? {} : { name: profile.name, email: profile.email }),
+        },
         organization: { id: organization.organization },
         role: organization.role,
       };

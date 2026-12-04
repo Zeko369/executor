@@ -4,15 +4,17 @@ import {
   dispatchProvisioning,
   provisionTeamNow,
 } from "./infrastructure/provisioning.ts";
+import { enqueuesProvisioning } from "./infrastructure/provisioning-writes.ts";
 import { previewActivity } from "./infrastructure/preview-activity.ts";
 import { previewLifetime } from "./infrastructure/test-stage-expiry.ts";
+import { issuerAuthorizationPath, issuerBackChannelPaths } from "./contracts/issuer-endpoints.ts";
 import { ExecutorCloudApi, executorCloudApiDocument } from "./contracts/api.ts";
 import { HostedRecordsApi } from "@executor-js/apps-host/contracts/records-api";
 import { HostedAppsHostApi } from "@executor-js/hosted-server/apps-host";
 import { hostedAppUi, appAddresses } from "@executor-js/hosted-server/app-ui";
 import { cloudAppUiBase } from "./contracts/app-ui.ts";
 import { cloudAppDomains } from "./infrastructure/app-domains.ts";
-import { AppRepositoryRecovery, WorkflowHost } from "@executor-js/sdk/core";
+import { AppRepositoryRecovery, EVENT_RELAY_PATH, WorkflowHost } from "@executor-js/sdk/core";
 import { AppWorkflows } from "./infrastructure/workflows.ts";
 import { cloudDataSteps } from "./infrastructure/data-steps.ts";
 import { expireIdleAgentGrants } from "@executor-js/app-management/data-steps";
@@ -53,6 +55,7 @@ import {
   browserTelemetry,
   clientMetadataDocument,
   clientMetadataDocumentPath,
+  hostedEventRelayCallback,
   hostedWebhookCallback,
   catalogLive,
   hostedMiddlewareLive,
@@ -184,6 +187,7 @@ import {
   organizationRouteLive,
 } from "./infrastructure/organization-route.ts";
 import {
+  eventRelayDecision,
   appAuthDecision,
   authDecision,
   callbackResolveDecision,
@@ -474,31 +478,33 @@ export const apiRuntime = Effect.suspend(() =>
     const apiRoutes = HttpRouter.addAll([
       HttpRouter.route("GET", "/openapi.json", apiRequest),
       HttpRouter.route("POST", dashboardBatchPath, apiRequest),
-      HttpRouter.route("*", "/dashboard/api/apps-host/*", dispatchAfterWrites(apiRequest)),
+      HttpRouter.route("*", "/dashboard/api/apps-host/*", apiRequest),
       ...Object.values(HostedRecordsApi.groups).flatMap((group) =>
         Object.values(group.endpoints).map((endpoint) =>
-          HttpRouter.route(endpoint.method, endpoint.path, dispatchAfterWrites(apiRequest)),
+          HttpRouter.route(endpoint.method, endpoint.path, apiRequest),
         ),
       ),
       ...Object.values(HostedAppsHostApi.groups).flatMap((group) =>
         Object.values(group.endpoints).map((endpoint) =>
-          HttpRouter.route(endpoint.method, endpoint.path, dispatchAfterWrites(apiRequest)),
+          HttpRouter.route(endpoint.method, endpoint.path, apiRequest),
         ),
       ),
       ...Object.values(ExecutorCloudApi.groups).flatMap((group) =>
-        Object.values(group.endpoints).map((endpoint) =>
-          HttpRouter.route(
+        Object.values(group.endpoints).map((endpoint) => {
+          const handler =
+            endpoint.path === oauthCallbackResolvePath
+              ? forwardWhenNamed((named) =>
+                  callbackResolveDecision(named).pipe(Effect.provide(executor)),
+                )(apiRequest)
+              : apiRequest;
+          return HttpRouter.route(
             endpoint.method,
             endpoint.path,
-            dispatchAfterWrites(
-              endpoint.path === oauthCallbackResolvePath
-                ? forwardWhenNamed((named) =>
-                    callbackResolveDecision(named).pipe(Effect.provide(executor)),
-                  )(apiRequest)
-                : apiRequest,
-            ),
-          ),
-        ),
+            enqueuesProvisioning(endpoint.method, endpoint.path)
+              ? dispatchAfterWrites(handler)
+              : handler,
+          );
+        }),
       ),
     ]);
     // RFC 8414 metadata, at the issuer's path and at the root for clients that look there.
@@ -547,10 +553,13 @@ export const apiRuntime = Effect.suspend(() =>
         desktopProtectedResource,
       ),
     ).pipe(HttpRouter.provideRequest(auth.apiIdentity));
-    const appWebhookRoutes = HttpRouter.add(
-      "*",
-      "/api/webhooks/:appId/:subscriptionId",
-      hostedWebhookCallback,
+    const appWebhookRoutes = Layer.mergeAll(
+      HttpRouter.add("*", "/api/webhooks/:appId/:subscriptionId", hostedWebhookCallback),
+      HttpRouter.add(
+        "POST",
+        `${EVENT_RELAY_PATH}/:subscriptionId`,
+        forwardWhenNamed(eventRelayDecision(withSql))(hostedEventRelayCallback),
+      ),
     ).pipe(HttpRouter.provideRequest(executor), HttpRouter.provideRequest(schedules.layer));
     const withGitAccess = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
       layer.pipe(
@@ -732,6 +741,14 @@ export const apiRuntime = Effect.suspend(() =>
       siteTelemetryRoutes,
       publishedSkillRoutes(authoring),
       HttpRouter.addAll([
+        HttpRouter.route("*", issuerAuthorizationPath, redirectTo(auth.origin, 307)),
+        ...issuerBackChannelPaths.map((path) =>
+          HttpRouter.route(
+            "*",
+            path,
+            dispatchAfterWrites(forwardWhenNamed(authForward)(auth.handler)),
+          ),
+        ),
         HttpRouter.route("GET", "/api/oauth/client-id-metadata.json", v1ClientIdMetadata),
         HttpRouter.route("GET", "/api/oauth/client-id-metadata/*", v1ClientIdMetadata),
         HttpRouter.route("GET", "/login", v1SignIn(auth.origin)),
