@@ -1,4 +1,3 @@
-import { defaultKeyHasher } from "@better-auth/api-key";
 import {
   fullAuthority,
   selectedAuthority,
@@ -14,11 +13,14 @@ import {
   consentedTarget,
   recordedTarget,
   McpWhoami,
+  ToolMode,
+  grantToolMode,
+  withConnectionToolMode,
   type GrantTarget,
 } from "@executor-js/mcp-auth";
 import { ConnectionPolicy, connectionGrantPolicy } from "@executor-js/mcp-auth/connections";
-import { Clock, Context, Effect, Option, Redacted, Schema } from "effect";
-import { SqlClient } from "effect/sql";
+import { Clock, Context, Effect, Option, Redacted, Schema, Tracer } from "effect";
+import { SqlClient, type SqlError } from "effect/sql";
 import { ApiKeyId, ApiKeyMetadata } from "../contracts/api-keys.ts";
 import {
   OrganizationId,
@@ -28,12 +30,20 @@ import {
   organizationOwner,
   type CurrentOrganizationAccess,
 } from "../contracts/organization.ts";
-import { McpAccess, McpForbidden, McpForbiddenReason, McpUnauthorized } from "../contracts/mcp.ts";
+import {
+  McpAccess,
+  McpForbidden,
+  McpForbiddenReason,
+  McpUnauthorized,
+  type McpUrlSettings,
+} from "../contracts/mcp.ts";
+import { HostedBackground } from "../contracts/executor.ts";
 import { AuthFailureReason, AuthenticationUnavailable, Unauthorized } from "../contracts/auth.ts";
 import { recordAuthFailure, recordCaller, recordCredential } from "./auth-telemetry.ts";
 import { OrganizationForbidden } from "../contracts/organization.ts";
-import { isApiKey } from "./api-keys.ts";
-import { patGrantId, type HostedOAuthOrigins } from "./mcp-oauth.ts";
+import { hashApiKey, isApiKey } from "./api-key-tokens.ts";
+import type { HostedOAuthOrigins } from "./mcp-oauth.ts";
+import { patGrant } from "./pat-grants.ts";
 
 class BearerRejected extends Schema.TaggedError<BearerRejected>()("BearerRejected", {
   reason: Schema.Union([Schema.Literals(["unauthorized", "unavailable"]), McpForbiddenReason]),
@@ -82,7 +92,7 @@ const storedHash = (token: string) =>
     const known = hashes?.get(token);
     if (known !== undefined) return known;
     const hash = yield* Effect.tryPromise({
-      try: () => defaultKeyHasher(token),
+      try: () => hashApiKey(token),
       catch: () => unavailable,
     });
     hashes?.set(token, hash);
@@ -161,6 +171,7 @@ const OAuthRow = Schema.Struct({
   grantRevoked: Schema.NullOr(Schema.Boolean),
   grantConnection: Schema.NullOr(Schema.String),
   grantMode: Schema.NullOr(Schema.String),
+  grantToolMode: Schema.NullOr(Schema.String),
   consentResources: Schema.NullOr(Schema.String),
   role: Schema.NullOr(Schema.String),
   organizationSlug: Schema.NullOr(Schema.String),
@@ -173,6 +184,7 @@ const OAuthRow = Schema.Struct({
   connectionResource: Schema.NullOr(Schema.String),
   connectionPolicy: Schema.NullOr(Schema.String),
   connectionRevoked: Schema.NullOr(Schema.Boolean),
+  connectionToolMode: Schema.NullOr(Schema.String),
   urlOrganizations: Schema.String,
   headerOrganizations: Schema.String,
 });
@@ -217,6 +229,7 @@ const loadOAuth = (
     g.revoked as "grantRevoked",
     g.connection as "grantConnection",
     g.mode as "grantMode",
+    g."toolMode" as "grantToolMode",
     consent.resources::text as "consentResources",
     m.role as role,
     m.id as "memberId",
@@ -231,6 +244,7 @@ const loadOAuth = (
     mc.resource as "connectionResource",
     mc.policy as "connectionPolicy",
     mc.revoked as "connectionRevoked",
+    mc."toolMode" as "connectionToolMode",
     ${matches(sql, url)} as "urlOrganizations",
     ${matches(sql, header)} as "headerOrganizations"
   from "oauthAccessToken" t
@@ -329,9 +343,12 @@ const oauthAccess = (
       connection: yield* Schema.decodeUnknownEffect(Schema.NullOr(ConnectionId))(
         row.grantConnection,
       ).pipe(Effect.mapError(() => unauthorized("unknown"))),
+      toolMode: yield* Schema.decodeUnknownEffect(Schema.NullOr(ToolMode))(row.grantToolMode).pipe(
+        Effect.mapError(() => unauthorized("unknown")),
+      ),
     };
-    const target = recordedTarget(record, audience);
-    if (target === undefined) return yield* unauthorized("wrong_resource");
+    const recorded = recordedTarget(record, audience);
+    if (recorded === undefined) return yield* unauthorized("wrong_resource");
     if (!scopes.includes(grantScope(audience.kind)))
       return yield* unauthorized("insufficient_scope");
     const organization = yield* Schema.decodeUnknownEffect(OrganizationId)(row.grantResource).pipe(
@@ -357,6 +374,15 @@ const oauthAccess = (
     };
     yield* recordCaller(organization, row.subject);
     const connection = record.connection ?? undefined;
+    const target =
+      connection === undefined
+        ? recorded
+        : withConnectionToolMode(
+            recorded,
+            yield* Schema.decodeUnknownEffect(Schema.NullOr(ToolMode))(row.connectionToolMode).pipe(
+              Effect.mapError(() => unavailable),
+            ),
+          );
     const policy =
       connection === undefined
         ? yield* Schema.decodeUnknownEffect(Schema.fromJsonString(GrantPolicy))(
@@ -396,7 +422,8 @@ const PatRow = Schema.Struct({
   metadata: Schema.NullOr(Schema.String),
   expiresAt: Schema.NullOr(Schema.Number),
   usable: Schema.Boolean,
-  contended: Schema.Boolean,
+  expired: Schema.Boolean,
+  unrecorded: Schema.Boolean,
   userExists: Schema.Boolean,
   userName: Schema.NullOr(Schema.String),
   userEmail: Schema.NullOr(Schema.String),
@@ -424,34 +451,17 @@ const loadPat = (
   header: string | null,
 ) =>
   sql`
-  with k as (
-    select id, "referenceId", metadata, "expiresAt",
-      enabled is not false and remaining is null as usable,
-      enabled is not false and "expiresAt" < to_timestamp(${at}::float8 / 1000) as expired,
-      "lastRequest" > to_timestamp(${at - lastRequestPrecision}::float8 / 1000) as recorded
-    from apikey where key = ${hash}
-  ), used as (
-    update apikey set "lastRequest" = to_timestamp(${at}::float8 / 1000),
-      "updatedAt" = to_timestamp(${at}::float8 / 1000)
-    where id in (select id from k
-      where usable and not coalesce(expired, false) and not coalesce(recorded, false))
-      and enabled is not false and remaining is null
-      and ("expiresAt" is null or "expiresAt" >= to_timestamp(${at}::float8 / 1000))
-      and ("lastRequest" is null
-        or "lastRequest" <= to_timestamp(${at - lastRequestPrecision}::float8 / 1000))
-    returning id
-  ), deleted as (
-    delete from apikey where id in (select id from k where expired) returning id
-  )
   select
     k.id,
     k."referenceId" as "userId",
     k.metadata,
     floor(extract(epoch from k."expiresAt") * 1000)::float8 as "expiresAt",
-    k.usable and not coalesce(k.expired, false)
-      and (coalesce(k.recorded, false) or exists (select 1 from used)) as usable,
-    k.usable and not coalesce(k.expired, false) and not coalesce(k.recorded, false)
-      and not exists (select 1 from used) as contended,
+    k.enabled is not false and k.remaining is null
+      and (k."expiresAt" is null or k."expiresAt" >= to_timestamp(${at}::float8 / 1000)) as usable,
+    k.enabled is not false
+      and coalesce(k."expiresAt" < to_timestamp(${at}::float8 / 1000), false) as expired,
+    k."lastRequest" is null
+      or k."lastRequest" <= to_timestamp(${at - lastRequestPrecision}::float8 / 1000) as unrecorded,
     u.id is not null as "userExists",
     u.name as "userName",
     u.email as "userEmail",
@@ -464,7 +474,35 @@ const loadPat = (
       where m."userId" = k."referenceId") as memberships,
     ${matches(sql, url)} as "urlOrganizations",
     ${matches(sql, header)} as "headerOrganizations"
-  from k left join "user" u on u.id = k."referenceId"`.pipe(Effect.mapError(() => unavailable));
+  from apikey k left join "user" u on u.id = k."referenceId"
+  where k.key = ${hash}`.pipe(Effect.mapError(() => unavailable));
+
+const recordRequest = (sql: SqlClient.SqlClient, id: string, at: number) =>
+  sql`
+  update apikey set "lastRequest" = to_timestamp(${at}::float8 / 1000),
+    "updatedAt" = to_timestamp(${at}::float8 / 1000)
+  where id = ${id} and enabled is not false and remaining is null
+    and ("expiresAt" is null or "expiresAt" >= to_timestamp(${at}::float8 / 1000))
+    and ("lastRequest" is null
+      or "lastRequest" <= to_timestamp(${at - lastRequestPrecision}::float8 / 1000))`;
+
+const deleteExpired = (sql: SqlClient.SqlClient, id: string, at: number) =>
+  sql`
+  delete from apikey
+  where id = ${id} and enabled is not false and "expiresAt" < to_timestamp(${at}::float8 / 1000)`;
+
+const afterRequest = (write: Effect.Effect<unknown, SqlError.SqlError>) =>
+  Effect.gen(function* () {
+    const tracing = Context.pick(Tracer.Tracer, Tracer.ParentSpan)(yield* Effect.context<never>());
+    const work = write.pipe(
+      Effect.asVoid,
+      Effect.catchCause((cause) => Effect.logWarning("API key bookkeeping failed", cause)),
+      Effect.withSpan("auth.api_key.bookkeeping"),
+      Effect.updateContext<never, never>(() => tracing),
+    );
+    const background = yield* HostedBackground;
+    if (background === undefined || !(yield* background(work))) yield* work;
+  });
 
 const KeyMetadata = Schema.NullOr(ApiKeyMetadata);
 
@@ -497,21 +535,16 @@ const patAccess = (
     yield* recordCredential({ kind: "api_key" });
     const hash = yield* storedHash(token);
     const read = Effect.gen(function* () {
-      const rows = yield* loadPat(
-        sql,
-        hash,
-        yield* Clock.currentTimeMillis,
-        request.organization ?? null,
-        header,
-      );
+      const at = yield* Clock.currentTimeMillis;
+      const rows = yield* loadPat(sql, hash, at, request.organization ?? null, header);
       if (rows[0] === undefined) return Option.none();
-      return Option.some(
-        yield* Schema.decodeUnknownEffect(PatRow)(rows[0]).pipe(Effect.mapError(() => unavailable)),
+      const row = yield* Schema.decodeUnknownEffect(PatRow)(rows[0]).pipe(
+        Effect.mapError(() => unavailable),
       );
+      if (row.expired) yield* afterRequest(deleteExpired(sql, row.id, at));
+      else if (row.usable && row.unrecorded) yield* afterRequest(recordRequest(sql, row.id, at));
+      return Option.some(row);
     });
-    const load = Effect.flatMap(read, (row) =>
-      Option.isSome(row) ? Effect.succeed(row.value) : Effect.fail(unauthorized("unknown")),
-    );
     const found = yield* read;
     const stored =
       Option.isNone(found) &&
@@ -520,10 +553,9 @@ const patAccess = (
         Effect.provideService(SqlClient.SqlClient, sql),
         Effect.mapError(() => unavailable),
       ));
-    const first = Option.isSome(found) ? found.value : stored ? yield* load : undefined;
-    if (first === undefined) return yield* unauthorized("unknown");
-    const row = first.contended ? yield* load : first;
-    if (row.contended) return yield* unavailable;
+    const reread = stored ? yield* read : Option.none();
+    const row = Option.isSome(found) ? found.value : Option.getOrUndefined(reread);
+    if (row === undefined) return yield* unauthorized("unknown");
     const now = yield* Clock.currentTimeMillis;
     yield* recordCredential({ kind: "api_key", id: row.id });
     if (row.expiresAt !== null && now > row.expiresAt) return yield* unauthorized("expired");
@@ -588,7 +620,7 @@ const patAccess = (
 
 export const mcpBearerAccess = (
   origins: HostedOAuthOrigins,
-  request: BearerRequest & { readonly mode?: ApprovalMode | undefined },
+  request: BearerRequest & McpUrlSettings,
   unknownKeys?: UnknownApiKeys,
 ) =>
   Effect.gen(function* () {
@@ -606,15 +638,15 @@ export const mcpBearerAccess = (
       });
     }
     const key = yield* patAccess(sql, token, request, unknownKeys);
-    const mode = request.mode ?? "automatic";
     return McpAccess.make({
       userId: key.userId,
       clientId: `pat:${key.id}`,
-      grant: {
-        id: patGrantId({ token: key.id, organization: key.access.organization, mode }),
-        policy: { kind: "all" },
-        target: { kind: "mcp", mode },
-      },
+      grant: patGrant({
+        token: key.id,
+        organization: key.access.organization,
+        mode: request.mode ?? "automatic",
+        toolMode: request.toolMode,
+      }),
       access: key.access,
       user: key.user,
     });
@@ -664,6 +696,7 @@ export const describeMcpAccess = (access: McpAccess) =>
             ? { kind: "tools", apps }
             : { kind: "all" },
       mode: target.mode,
+      toolMode: grantToolMode(target),
     });
   });
 

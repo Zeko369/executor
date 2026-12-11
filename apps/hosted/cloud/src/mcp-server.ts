@@ -1,9 +1,8 @@
-import { AlchemyContext } from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
 import { Effect, Layer, Schema } from "effect";
 import { Api } from "./infrastructure/api-worker.ts";
 import { appDataSupervisors } from "./infrastructure/app-data.ts";
-import { cloudAuthDatabase } from "./infrastructure/auth-database.ts";
+import { cloudInvocationDatabase } from "./infrastructure/invocation-database.ts";
 import { McpSession, SessionNamespace } from "./infrastructure/mcp.ts";
 import { cloudMcpIdentity } from "./infrastructure/mcp-auth.ts";
 import { McpServer } from "./infrastructure/mcp-server-worker.ts";
@@ -21,7 +20,8 @@ import {
 } from "./infrastructure/telemetry.ts";
 import { frontsBuildAppsPlatform } from "./infrastructure/apps-platform-setting.ts";
 import { workerBuild } from "./infrastructure/worker-build.ts";
-import { identityBindings } from "./infrastructure/release.ts";
+import { coloBindings } from "./infrastructure/colo.ts";
+import { doLocationHintBinding } from "./infrastructure/location-hint.ts";
 import { workerCode } from "./infrastructure/deploy-bundles.ts";
 
 export const mcpSession = Effect.gen(function* () {
@@ -48,7 +48,6 @@ export default McpServer.make(
         "McpServer",
         import.meta.url,
         workerBuild("mcp-server", {
-          localTestHooks: (yield* AlchemyContext).dev,
           appsPlatform: yield* frontsBuildAppsPlatform.pipe(Effect.orDie),
         }),
       )),
@@ -71,14 +70,15 @@ export default McpServer.make(
         }),
         ...(yield* telemetryBindings("McpServer")),
         ...(yield* sentryBindings("McpServer")).env,
-        ...(yield* identityBindings("McpServer")),
+        ...(yield* coloBindings),
+        ...(yield* doLocationHintBinding),
       },
     };
   }),
   Effect.succeed({}).pipe(
     Effect.provide(
       Layer.mergeAll(McpSession.make(mcpSession), cloudTelemetry).pipe(
-        Layer.provide(cloudAuthDatabase),
+        Layer.provide(cloudInvocationDatabase),
         Layer.provide(namedOrganizationsLive),
       ),
     ),

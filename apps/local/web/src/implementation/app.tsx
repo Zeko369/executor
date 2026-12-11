@@ -7,6 +7,7 @@ import { Cause, Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+  Activity01Icon,
   UserCircleIcon,
   LaptopIcon,
   PackageIcon,
@@ -26,7 +27,6 @@ import { DesktopAccountMenu } from "@executor-js/ui/dashboard/desktop-accounts";
 import { publicDocsBaseUrl } from "@executor-js/ui/contracts/documentation";
 import { documentBuild } from "@executor-js/dashboard-start/document-build";
 import { NameAccountDialog } from "./pages/name-account-dialog.tsx";
-import { OwnerMigrationBanner } from "./owner-migration.tsx";
 import {
   DesktopUpdateAnnouncement,
   DesktopUpdateBlock,
@@ -192,6 +192,16 @@ function Dashboard() {
             <HugeiconsIcon icon={Shield01Icon} strokeWidth={2} aria-hidden size={16} />
             Approvals
           </Link>
+          <Link
+            to="/activity"
+            className={cn(
+              section === "activity" &&
+                "active [.sidebar_nav_a&]:bg-accent [.sidebar_nav_a&]:text-foreground",
+            )}
+          >
+            <HugeiconsIcon icon={Activity01Icon} strokeWidth={2} aria-hidden size={16} />
+            Activity
+          </Link>
         </>
       }
       footer={
@@ -210,7 +220,6 @@ function Dashboard() {
           <Failure cause={result.cause} retry={refresh} />
         </div>
       )}
-      <OwnerMigrationBanner />
       <Outlet />
       <NameAccountDialog />
       <DesktopUpdateAnnouncement update={update} />

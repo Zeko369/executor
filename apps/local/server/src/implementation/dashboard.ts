@@ -1,4 +1,6 @@
 import { orNewFormatAccounts, refuseServedApp } from "@executor-js/apps-host";
+import { recordCallDetails } from "@executor-js/sdk/tool-call-log";
+import type { LocalToolCallLog } from "./tool-call-log.ts";
 import {
   newFormatLink,
   newFormatLinks,
@@ -40,6 +42,7 @@ import {
   type ExecutorDatabase,
   type Executor,
   shownApp,
+  VersionId,
 } from "@executor-js/sdk/core";
 import { Effect, Layer, Result, Schema, Stream, Context } from "effect";
 import type { SqlClient } from "effect/sql";
@@ -54,7 +57,6 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 import { localBearer, localRequest, requestOrigin, sessionCookie, type LocalAuth } from "./auth.ts";
 import { createCatalog, deployedCopy } from "@executor-js/catalog";
-import type { LocalOwnerMigration } from "@executor-js/app-management/contracts/local-owners";
 import { connectForApp } from "./account-connections.ts";
 import { localOwner as owner, localOwners } from "./owners.ts";
 import type { HostEgress } from "@executor-js/utils/url-policy";
@@ -125,17 +127,17 @@ export const dashboard = (
     catalogFeedUrl,
     managedApp,
     managedAccount,
-    ownerMigration,
     wakeWebhookSources,
     uiPages,
     uiIcon,
     appsHost,
+    toolCallLog,
   }: {
     readonly catalogFeedUrl?: string | undefined;
     readonly managedApp?: AppId;
     readonly managedAccount?: AccountId;
-    readonly ownerMigration: Effect.Effect<LocalOwnerMigration | null>;
     readonly wakeWebhookSources: Effect.Effect<void>;
+    readonly toolCallLog: LocalToolCallLog;
     readonly uiPages: (app: App) => Effect.Effect<AppUiPages, UiFailed>;
     readonly uiIcon: (
       app: App,
@@ -556,7 +558,6 @@ export const dashboard = (
         ),
       )
       .handle("overview", () => overview)
-      .handle("ownerMigration", () => ownerMigration)
       .handle("app", ({ params }) => appDetail(params.app))
       .handle("appIcon", ({ params }) =>
         executor.apps.get({ app: params.app }).pipe(Effect.flatMap(uiIcon)),
@@ -749,16 +750,32 @@ export const dashboard = (
         ),
       )
       .handle("runTool", ({ params, payload }) =>
-        Effect.andThen(browserOnly(config, auth), resolved(params.app)).pipe(
-          Effect.flatMap(({ accounts }) =>
-            executor.tools.call({ ...params, ...payload, accounts }, { issuer: dashboardRun }),
+        toolCallLog
+          .call(
+            { source: "dashboard" },
+            { app: params.app, tool: payload.tool, kind: payload.kind },
+            Effect.andThen(browserOnly(config, auth), resolved(params.app)).pipe(
+              Effect.tap(({ app, accounts }) =>
+                recordCallDetails({
+                  version:
+                    payload.version ??
+                    (app.activeVersion === null ? undefined : VersionId.make(app.activeVersion)),
+                  accounts,
+                }),
+              ),
+              Effect.flatMap(({ accounts }) =>
+                executor.tools.call({ ...params, ...payload, accounts }, { issuer: dashboardRun }),
+              ),
+            ),
+          )
+          .pipe(
+            Effect.flatMap(({ exit }) => exit),
+            Effect.map((result): BrowserToolRun =>
+              result.status === "approval-required"
+                ? { status: result.status, requestId: result.requestId }
+                : { status: result.status, value: result.value },
+            ),
           ),
-          Effect.map((result): BrowserToolRun =>
-            result.status === "approval-required"
-              ? { status: result.status, requestId: result.requestId }
-              : { status: result.status, value: result.value },
-          ),
-        ),
       )
       .handle("toolApproval", ({ params }) =>
         reviewedTool(params.app, params.requestId).pipe(
@@ -784,10 +801,14 @@ export const dashboard = (
           const response = yield* Schema.decodeUnknownEffect(ApprovalResponse)(
             payload.response,
           ).pipe(Effect.mapError(() => new RequestInvalid()));
-          const result = yield* executor.tools.resume(
-            { requestId: params.requestId, owner, response },
-            { issuer: dashboardRun },
+          const logged = yield* toolCallLog.resume(
+            params.requestId,
+            executor.tools.resume(
+              { requestId: params.requestId, owner, response },
+              { issuer: dashboardRun },
+            ),
           );
+          const result = yield* logged.exit;
           return result.status === "already-consumed" ||
             (result.status === "failed" && result.reason === "expired")
             ? { status: "unavailable" as const }
