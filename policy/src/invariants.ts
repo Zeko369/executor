@@ -1,6 +1,58 @@
 import type { Invariant } from "./contracts/test.ts";
 
 export const invariants = {
+  "apps-skill-catalog-cache-oversized-entry": {
+    file: "packages/apps/test/skill-catalog-cache.test.ts",
+    rule: "A single skill larger than a cache entry can be loaded and read again from the app cache with every file intact.",
+    whyNoSurface:
+      "The API returns the same content whether the app fetched a publication again or read the cached one. Only the app can observe its upstream requests and the size of each cache operation.",
+    imports: [
+      "../src/skills.ts",
+      "./skill-cache.ts",
+      "@executor-js/app-cache/contracts",
+      "node:crypto",
+    ],
+  },
+  "apps-skill-catalog-cache-oversized-batch": {
+    file: "packages/apps/test/skill-catalog-cache.test.ts",
+    rule: "A catalog larger than a cache read batch can be loaded in bounded batches and read offline with its original contents.",
+    whyNoSurface:
+      "The API returns the same content whether the app fetched a publication again or read the cached one. Only the app can observe its upstream requests and the size of each cache operation.",
+    imports: [
+      "../src/skills.ts",
+      "./skill-cache.ts",
+      "@executor-js/app-cache/contracts",
+      "node:crypto",
+    ],
+  },
+  "apps-skill-frontmatter-compatibility": {
+    file: "packages/apps/test/github-skills.test.ts",
+    rule: "The fileSkill parser preserves the full document and normalizes optional nested metadata and tool lists to the portable string fields.",
+    whyNoSurface:
+      "The app author receives normalized metadata before publishing a skill. A reader can only observe the fields the author chose to publish.",
+    imports: ["../src/skills.ts", "./skill-cache.ts", "node:crypto", "node:zlib"],
+  },
+  "apps-github-skills-large-catalog": {
+    file: "packages/apps/test/github-skills.test.ts",
+    rule: "A GitHub publication within the text and file budgets retains every text reference and reports each omitted binary or invalid skill by path.",
+    whyNoSurface:
+      "The loader runs inside app code. Its omission callback, raw response cancellation and byte accounting are observable only to the app author.",
+    imports: ["../src/skills.ts", "./skill-cache.ts", "node:crypto", "node:zlib"],
+  },
+  "apps-github-skills-transfer-budget": {
+    file: "packages/apps/test/github-skills.test.ts",
+    rule: "A cold GitHub read counts Git responses and skipped file bytes against one transfer budget, including when an app cache is supplied.",
+    whyNoSurface:
+      "Only the app author controls the cache and observes which fetch responses contributed to the loader failure.",
+    imports: ["../src/skills.ts", "./skill-cache.ts", "node:crypto", "node:zlib"],
+  },
+  "apps-github-skills-load-errors": {
+    file: "packages/apps/test/github-skills.test.ts",
+    rule: "An entirely invalid GitHub publication names the failed document, and a failed HTTP request never yields a partial publication.",
+    whyNoSurface:
+      "Only app code can distinguish the typed loader failures before the app converts them to a host error.",
+    imports: ["../src/skills.ts", "./skill-cache.ts", "node:crypto", "node:zlib"],
+  },
   "apps-build-publishes-without-a-half-written-dist": {
     file: "ci/test/apps-build-publish.test.ts",
     rule: "The apps build writes a complete build into a scratch directory beside dist and brings it into dist file by file, each file moved over its place in one rename and a file whose bytes are already identical left alone, and only then removes what the new build no longer has; so after every step each file in dist holds the old build's bytes or the new one's, a file both builds have is never missing, and the end is exactly the new build.",
@@ -959,10 +1011,22 @@ export const invariants = {
   },
   "cloud-background-jobs-run-once": {
     file: "apps/hosted/cloud/test/job-crons.test.ts",
-    rule: "Api's crons schedule every Cloud background job, each on exactly one cron. When the Apps V2 twin (ApiApps) is deployed beside Api against the same database, the twin's crons schedule only the jobs whose work is its own (waking its own schedule coordinator, repository recovery with its sweep of overdue account events, and data steps, since only the twin holds the apps host plane the apps host contract rebuild needs, while the shared data step journal leases each step to one worker at a time); every other job that works on the whole database (organization removal, provisioning, site assets, welcome emails, workflow reconciliation, app domain heartbeat, tool call log pruning, billing reconciliation, agent grant expiry) is scheduled by Api alone, so it runs once per tick.",
+    rule: "Api's crons schedule every Cloud background job, each on exactly one cron, with either API runtime. When the Apps V2 twin (ApiApps) is deployed beside Api against the same database, the twin's crons schedule only the jobs whose work is its own (waking its own schedule coordinator, repository recovery with its sweep of overdue account events, and data steps, since only the twin holds the apps host plane the apps host contract rebuild needs, while the shared data step journal leases each step to one worker at a time); every other job that works on the whole database (organization removal, provisioning, site assets, welcome emails, workflow reconciliation, app domain heartbeat, tool call log pruning, billing reconciliation, agent grant expiry) is scheduled by Api alone, so it runs once per tick.",
     whyNoSurface:
       "Crons fire only on a deployed Cloud with the twin, which lab never starts: lab runs one Api with no twin and triggers jobs by hand, so no journey can see a job run twice.",
     imports: ["../src/contracts/job-crons.ts"],
+  },
+  "cloud-crons-dispatch-by-worker": {
+    file: "apps/hosted/cloud/test/job-crons.test.ts",
+    rule: "When Api and ApiApps share the Apps v2 runtime, cron registration uses the hosting Worker's identity. A tick dispatches every job due on that Worker exactly once, including the front-only jobs on the shared minute trigger.",
+    whyNoSurface:
+      "Lab runs a single API and invokes jobs directly. It cannot observe which jobs the two Workers register for each Cloudflare trigger.",
+    imports: [
+      "../src/infrastructure/api-worker.ts",
+      "../src/infrastructure/background-jobs.ts",
+      "alchemy",
+      "alchemy/Cloudflare",
+    ],
   },
   "cloud-data-steps-apply-through-on-each-worker": {
     file: "apps/hosted/cloud/test/data-steps-through.test.ts",
@@ -1789,12 +1853,33 @@ export const invariants = {
       "The listing shows only in the hosted Publish dialog, which a journey sees for one fixture app at a time; these rules need many source shapes and a deployed build. The test runs the SDK's real publication readiness over real app storage in a real database, with a stand-in build that declares the icon its app's icon.ts names.",
     imports: ["../testing/listing-icon.ts"],
   },
+  "publication-readiness-reports-full-skill-listing": {
+    file: "packages/app-management/test/publication-listing.test.ts",
+    rule: "Publication readiness lists every valid skill regardless of count. Preview and publish both report an oversize skill file with its path and how to fix it.",
+    whyNoSurface:
+      "A stand-in registry lets the test distinguish a refusal during readiness from any attempt to write the publication.",
+    imports: ["../testing/listing-icon.ts", "@executor-js/sdk/core"],
+  },
   "publication-readiness-reports-packed-screenshots": {
     file: "packages/app-management/test/publication-listing.test.ts",
     rule: "The screenshots publication readiness reports are the ones a registry packs: those package.json's executor.screenshots names, in its order, else the PNG, WebP and JPEG images under ui/public/screenshots/ in path order; only files that exist, at most five, each at most 2 MB.",
     whyNoSurface:
       "The listing shows only in the hosted Publish dialog, which a journey sees for one fixture app at a time; these rules need many source shapes and a deployed build. The test runs the SDK's real publication readiness over real app storage in a real database, with a stand-in build that declares the icon its app's icon.ts names.",
     imports: ["../testing/listing-icon.ts"],
+  },
+  "highlevel-mcp-advertised-scopes": {
+    file: "packages/sdk/test/oauth-resource-scopes.test.ts",
+    rule: "HighLevel MCP sign-in omits the nine permissions rejected by its consent page only when taking scopes from its resource metadata. Declared scopes, challenge scopes and other resources keep their own permissions.",
+    whyNoSurface:
+      "A local stand-in has a different resource identifier. The protocol test supplies the real resource address through an in-memory HTTP client and compares the resulting sign-in URLs.",
+    imports: ["../src/implementation/oauth-protocol.ts"],
+  },
+  "account-form-distinguishes-oauth-options": {
+    file: "packages/ui/test/account-form-labels.test.ts",
+    rule: "The account form labels each OAuth option with its OAuth host when there are several. If methods share a host, the label names the method too. OAuth options come first and keep their method keys.",
+    whyNoSurface:
+      "The test exercises the connect form's option mapping directly to cover different hosts, shared hosts and single-option providers without launching an OAuth service for each declaration.",
+    imports: ["../src/contracts/credentials.ts"],
   },
   "publish-listing-prompt-names-missing-parts": {
     file: "packages/ui/test/publish-listing.test.ts",
@@ -1926,7 +2011,7 @@ export const invariants = {
   },
   "federated-packages-verified-end-to-end": {
     file: "packages/app-atproto/test/package-registry.test.ts",
-    rule: "A package on another registry or ATProto PDS resolves only when its handle names the DID and the DID document names the handle back, every record's CID and Ed25519 signature verify with the DID document's keys, and the bundle's bytes hash to the CID and integrity the version names, and the resolved bundle URL is the publisher's own PDS getBlob, which serves those bytes; a tampered blob, record or alias is refused, and a package view lists a version only once its record verifies.",
+    rule: "A package on another registry or ATProto PDS resolves only when its handle names the DID and the DID document names the handle back, every record's CID and Ed25519 signature verify with the DID document's keys, and the bundle's bytes hash to the CID and integrity the version names, and the resolved bundle URL is the publisher's own PDS getBlob, which serves those bytes; a tampered blob, record or alias is refused, and a package view lists a version only once its record verifies. A newer release with more than 64 skills or companion files does not break resolution of an older pinned release.",
     whyNoSurface:
       "A hostile external PDS cannot be stood up behind a deployed Cloud from a test, and Cloud fetches only public HTTPS origins; the federated reader is exercised against in-process PDS stand-ins injected as its HTTP client.",
     imports: [
@@ -1947,6 +2032,42 @@ export const invariants = {
     rule: "One Executor registry resolves another Executor registry's hosted packages using only that registry's public HTTP routes: the host's /.well-known/atproto-did for the handle, /publishers/:id/did.json for the DID document, and com.atproto.repo.getRecord, listRecords and com.atproto.sync.getBlob for records and the bundle, with the same CID and integrity the publishing registry returned, and a bundle URL on the publishing registry that serves the bundle's bytes. Every version a registry publishes, up to the longest SemVer, resolves through /api/registry/resolve, also behind a >= range.",
     whyNoSurface:
       "Two separate Clouds are not started for one test; the rule is that the routes one registry serves are enough for another to verify its packages, shown by serving one registry's routes as the other's HTTP client.",
+    imports: [
+      "../src/contracts/lexicons.ts",
+      "../src/contracts/registry.ts",
+      "../src/implementation/bundle.ts",
+      "../src/implementation/memory-repository.ts",
+      "../src/implementation/registry.ts",
+      "../src/implementation/keys.ts",
+      "../src/implementation/records.ts",
+      "../src/http.ts",
+      "@executor-js/sdk/core",
+      "effect/http",
+    ],
+  },
+  "package-complete-skill-listings": {
+    file: "packages/app-atproto/test/package-registry.test.ts",
+    rule: "Signed skill metadata keeps all valid skills and UTF-8 companions, even past 64 of either. Explore lists them in order, the file route serves their full contents, and a federated reader verifies the same metadata. Invalid UTF-8 companions are omitted and the description is an excerpt.",
+    whyNoSurface:
+      "Proving that the same metadata is signed, federates and points to every listed file needs two registries and their HTTP routes together.",
+    imports: [
+      "../src/contracts/lexicons.ts",
+      "../src/contracts/registry.ts",
+      "../src/implementation/bundle.ts",
+      "../src/implementation/memory-repository.ts",
+      "../src/implementation/registry.ts",
+      "../src/implementation/keys.ts",
+      "../src/implementation/records.ts",
+      "../src/http.ts",
+      "@executor-js/sdk/core",
+      "effect/http",
+    ],
+  },
+  "package-skill-budgets-before-publish": {
+    file: "packages/app-atproto/test/package-registry.test.ts",
+    rule: "An oversize skill file, path, skill index or version record is refused before writing a package, version, attestation or blob. A refused update leaves the prior version visible. The exact skill metadata and signed version byte limits publish, and the signed record fits the federated listRecords HTTP response retrieved through its cursor.",
+    whyNoSurface:
+      "Public HTTP can prove that a rejected listing is absent but cannot show an orphaned blob or a partially written private record.",
     imports: [
       "../src/contracts/lexicons.ts",
       "../src/contracts/registry.ts",
