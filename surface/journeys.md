@@ -11,8 +11,8 @@ Generated from `journeys/src/journeys` and the feature map by `bun run features`
 | `cloud-api`     | 46        | 22             | 8       | 16      |
 | `self-host-api` | 30        | 20             | 6       | 4       |
 | `desktop`       | 39        | 0              | 5       | 34      |
-| `cli`           | 80        | 62             | 13      | 5       |
-| `mcp`           | 30        | 26             | 2       | 2       |
+| `cli`           | 81        | 62             | 13      | 6       |
+| `mcp`           | 31        | 26             | 2       | 3       |
 | `docs`          | 4         | 0              | 0       | 4       |
 | `marketing`     | 11        | 0              | 1       | 10      |
 
@@ -819,6 +819,7 @@ Generated from `journeys/src/journeys` and the feature map by `bun run features`
 - `sign-in.cli-sign-in/choose-apps-and-approvals` (works): journey `cli-sign-in.approved-cloud`, `cli-sign-in.approved-self-host`
 - `sign-in.cli-sign-in/code-approved-in-browser` (works): journey `cli-sign-in.approved-cloud`, `cli-sign-in.approved-self-host`
 - `sign-in.cli-sign-in/denied-code` (refuses): journey `cli-sign-in.denied-cloud`, `cli-sign-in.denied-self-host`
+- `sign-in.cli-sign-in/locked-store` (works): none
 - `sign-in.cli-sign-in/logout` (works): journey `cli-sign-in.logout-cloud`, `cli-sign-in.logout-self-host`
 - `sign-in.cli-sign-in/profiles` (works): none
 - `sign-in.cli-sign-in/renewal-host-failed` (fails): none
@@ -865,6 +866,7 @@ Generated from `journeys/src/journeys` and the feature map by `bun run features`
 - `tools.find-and-call/call` (works): journey `find-and-call.call-mcp`
 - `tools.find-and-call/call-needs-approval` (works): journey `find-and-call.approval-mcp`
 - `tools.find-and-call/call-rejected-input` (refuses): none
+- `tools.find-and-call/call-service-refusal` (fails): none
 - `tools.find-and-call/describe` (works): journey `find-and-call.describe-mcp`
 - `tools.find-and-call/describe-unknown-path` (refuses): journey `find-and-call.describe-mcp`
 - `tools.find-and-call/local-stdio` (works): none

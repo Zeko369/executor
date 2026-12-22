@@ -19,7 +19,7 @@ Generated from the feature map in `journeys/src/features` by `bun run features`.
 ## Counts
 
 - features: 74
-- behaviors: 411
+- behaviors: 413
 - features on `local-web`: 35
 - features on `cloud-web`: 55
 - features on `self-host-web`: 49
@@ -1467,12 +1467,12 @@ Generated from the feature map in `journeys/src/features` by `bun run features`.
 - behavior `use-a-connection` proof: The client finds only the tools the connection grants.
 - behavior `approval-choice` works: Approvals can be answered In your browser, In your client, Through your agent, or Automatic, where Executor does not ask.
 - behavior `approval-choice` proof: A call needing approval is then answered in the chosen place.
-- behavior `choose-organization` works: On a hosted server, the client is connected to the organization chosen on the page.
+- behavior `choose-organization` works: On a hosted server, the client connects to the chosen organization even when the browser hides the referring page.
 - behavior `choose-organization` proof: The client's tools are that organization's apps.
 - behavior `choose-organization` only on: `cloud-web`, `self-host-web`
 - behavior `cancel` refuses: Cancel does not connect the client.
 - behavior `cancel` proof: The client stays unauthorized and no connection is added.
-- behavior `failed-request` fails: A request that cannot be loaded or completed says so and to start again from your MCP client.
+- behavior `failed-request` fails: A failed request explains how to retry. Hosted sign-in distinguishes browser verification failures from loss of organization access.
 - behavior `failed-request` proof: No connection is added.
 
 ## connections.connect-assistant
@@ -2534,6 +2534,9 @@ Generated from the feature map in `journeys/src/features` by `bun run features`.
 - behavior `renewal-host-failed` fails: When the host fails while renewing the CLI's sign-in, the command says the host failed rather than that the CLI is signed out.
 - behavior `renewal-host-failed` proof: Once the host answers again, the next command works without executor login.
 - behavior `renewal-host-failed` only on: `cli`
+- behavior `locked-store` works: On Linux, when the system credential store is locked and no unlock prompt can be shown, executor login finishes and says it saved the session to a file only that person can read.
+- behavior `locked-store` proof: The login exits 0 and the next command works. Signing out removes the file and says the locked store could not be checked.
+- behavior `locked-store` only on: `cli`
 - behavior `api-context` works: With a token, the context endpoint names the organization and role the token acts as.
 - behavior `api-context` proof: The CLI shows that organization after signing in.
 - behavior `api-context` only on: `cloud-api`, `self-host-api`
@@ -2819,6 +2822,9 @@ Generated from the feature map in `journeys/src/features` by `bun run features`.
 - behavior `call-rejected-input` refuses: A call rejected by the tool’s input schema explains how to correct the input, including when the tool can write.
 - behavior `call-rejected-input` proof: A rejected query and mutation both identify the missing field. A mutation with invalid output still warns against repeating the change.
 - behavior `call-rejected-input` only on: `mcp`
+- behavior `call-service-refusal` fails: When a service refuses a call with a 403, or another 4xx its OpenAPI document does not describe, the error quotes the message the service stated in its JSON body. This holds for imported OpenAPI tools and for apps that read the answer with decodeJson.
+- behavior `call-service-refusal` proof: An undeclared 400 and a 403 show the service's own message, and nothing else from the body.
+- behavior `call-service-refusal` only on: `mcp`
 - behavior `call-result-undefined` works: Tool results omit undefined properties and return null for undefined or missing array elements.
 - behavior `call-result-undefined` proof: A mutation that returns an undefined property completes and records exactly one write.
 - behavior `call-result-undefined` only on: `local-api`
