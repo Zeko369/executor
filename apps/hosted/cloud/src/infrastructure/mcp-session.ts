@@ -18,7 +18,7 @@ import {
 } from "@executor-js/hosted-server";
 import { PgPool } from "@effect/sql-pg";
 import { CacheHintBook, makeCacheHintBook } from "@executor-js/sdk/core";
-import { runningPrograms } from "@executor-js/mcp";
+import { defaultMcpLimits, runningPrograms, type ResultLimits } from "@executor-js/mcp";
 import type { RuntimeContext } from "alchemy";
 import * as Cloudflare from "alchemy/Cloudflare";
 import * as PgConnection from "@effect/sql-pg/PgConnection";
@@ -37,7 +37,12 @@ import {
 import { isolateTelemetryFlushes } from "@executor-js/telemetry/isolate";
 import { makeAnswer } from "../implementation/mcp-session-timing.ts";
 import { makeMcpFirstUse } from "../implementation/mcp-first-use.ts";
-import { observeMcpStream } from "../implementation/mcp-stream-observability.ts";
+import { isListing, makeListingQueue } from "../implementation/mcp-listing-queue.ts";
+import { mcpOpenStreams } from "../implementation/mcp-request-method.ts";
+import {
+  observeMcpStream,
+  openSessionStreams,
+} from "../implementation/mcp-stream-observability.ts";
 import { cloudAnalytics } from "../implementation/product-analytics.ts";
 import type { cloudServingProduct } from "./serving-product.ts";
 import { isolateDeclarations } from "./isolate-memory.ts";
@@ -49,6 +54,11 @@ import { mcpInteractionStore } from "./mcp-interaction-store.ts";
 import { mcpSessionStore } from "./mcp-session-store.ts";
 import { mcpAppsHost } from "./product-services.ts";
 
+const sessionResults: ResultLimits = {
+  singleBytes: 32_000_000,
+  memoryBytes: 128_000_000,
+  copiesWhileAnswering: 3,
+};
 const holdMillis = 30_000;
 const accessHintLimit = 256;
 const hintText = new TextEncoder();
@@ -109,8 +119,10 @@ export const makeMcpSession = Effect.fn(function* ({
         "executor.mcp.isolate.kept_entries": kept.entries,
         "executor.mcp.isolate.kept_bytes": kept.bytes,
         "executor.telemetry.isolate.flushes": isolateTelemetryFlushes(),
+        ...mcpOpenStreams(openSessionStreams()),
       };
     });
+    const listing = makeListingQueue();
     const callState = new Map<string, CallState>();
     const slugHints = new Map<string, SlugHint>();
     const accessHints = new Map<string, McpAccess>();
@@ -120,7 +132,7 @@ export const makeMcpSession = Effect.fn(function* ({
     const handler = yield* makeHostedMcp(
       mcpAppsHost,
       undefined,
-      undefined,
+      { ...defaultMcpLimits, results: sessionResults },
       mcpSessionStore(state.storage),
       mcpInteractionStore(state.storage.kv, () => clock.currentTimeMillisUnsafe()),
     ).pipe(Effect.provide(HttpServer.layerServices));
@@ -267,7 +279,9 @@ export const makeMcpSession = Effect.fn(function* ({
         addressed(
           new URL(request.url, "https://mcp.internal").pathname.startsWith("/api/mcp/approvals/")
             ? browser
-            : http,
+            : isListing(request.method, request.headers[mcpMethodHeader])
+              ? listing(http)
+              : http,
         ),
       ).pipe(
         Effect.flatMap(observeMcpStream("session")),
