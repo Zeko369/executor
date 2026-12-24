@@ -1,124 +1,74 @@
-import type {
-  AppId,
-  AppSlug,
-  ApprovalRequestId,
-  OwnerId,
-  ToolName,
-  ToolSearchListing,
-  VersionId,
-} from "@executor-js/sdk/core";
+import type { ApprovalRequestId, OwnerId, ToolName } from "@executor-js/sdk/core";
 import { Effect } from "effect";
-import { HttpEffect, HttpServerRequest, HttpServerResponse } from "effect/http";
-import { defaultMcpLimits, makeMcp, type McpBackend } from "../src/index.ts";
+import type { McpBackend } from "../src/contracts/backend.ts";
 import type { ResultLimits } from "../src/contracts/execute.ts";
+import { runningCalls, unfinishedResultBytes } from "../src/implementation/executions.ts";
+import { accounts, notesSession, version } from "./notes-session.ts";
 
-const version = "dpl_notes" as VersionId;
-const accounts = { app: {} };
-const notes = {
-  id: "app_notes" as AppId,
-  slug: "notes" as AppSlug,
-  name: "Notes",
-  activeVersion: version,
-};
-const protocol = "2025-06-18";
+type Asked = Parameters<McpBackend<Error>["callTool"]>[0];
+const approvalFor = (app: Asked["app"], input: Asked["input"]) =>
+  ({
+    status: "approval-required",
+    requestId: "apr_1" as ApprovalRequestId,
+    invocation: {
+      app,
+      owner: "owner" as OwnerId,
+      version,
+      tool: "save" as ToolName,
+      kind: "mutation",
+      input: input ?? null,
+      accounts,
+    },
+    elicitation: {
+      mode: "form",
+      message: "Allow save?",
+      requestedSchema: { type: "object", properties: {} },
+    },
+    expiresAt: Date.UTC(2100, 0, 1),
+  }) as const;
+
+export const approvedResultInProgram = (value: string, approval: "automatic" | "model") =>
+  Effect.gen(function* () {
+    const seen = { calls: 0, held: 0 };
+    const { call } = yield* notesSession(
+      {
+        callTool: ({ app, tool, input }) =>
+          Effect.sync(() => {
+            if (tool === "read") {
+              seen.held = unfinishedResultBytes();
+              return { status: "completed", value: "read" };
+            }
+            return approvalFor(app, input);
+          }),
+        resumeInvocation: () =>
+          Effect.sync(() => {
+            seen.calls = runningCalls();
+            return { status: "completed", value };
+          }),
+      },
+      approval,
+      { results: { singleBytes: 1e9, memoryBytes: 1e9, copiesWhileAnswering: 1 } },
+    );
+    const answer = yield* call("execute", {
+      code: "const saved = await tools.notes.save({}); await tools.notes.read({}); return saved.length;",
+    });
+    const requestId = /"requestId":\s*"([^"]+)"/.exec(answer);
+    const resumed =
+      approval === "automatic"
+        ? answer
+        : yield* call("resume", { requestId: requestId?.[1], response: { action: "accept" } });
+    return { ...seen, answer: resumed, left: unfinishedResultBytes(), calling: runningCalls() };
+  }).pipe(Effect.scoped);
 
 export const automaticallyApprovedResult = (value: string, results: ResultLimits) =>
   Effect.gen(function* () {
-    const unused = Effect.die("not used by this test");
-    const backend: McpBackend<Error> = {
-      listApps: () => Effect.succeed([notes]),
-      hintAppBySlug: () => Effect.succeed(notes),
-      listAccounts: () => Effect.succeed({}),
-      listTools: () => Effect.succeed({ version, accounts, items: [], routers: [] }),
-      searchableTools: () =>
-        Effect.succeed({
-          listing: "listing_notes" as ToolSearchListing,
-          version,
-          accounts,
-          routers: [],
-        }),
-      searchTools: () => Effect.succeed({ items: [], remaining: 0, missing: [] }),
-      callTool: ({ app, input }) =>
-        Effect.succeed({
-          status: "approval-required",
-          requestId: "apr_1" as ApprovalRequestId,
-          invocation: {
-            app,
-            owner: "owner" as OwnerId,
-            version,
-            tool: "save" as ToolName,
-            kind: "mutation",
-            input: input ?? null,
-            accounts,
-          },
-          elicitation: {
-            mode: "form",
-            message: "Allow save?",
-            requestedSchema: { type: "object", properties: {} },
-          },
-          expiresAt: Date.UTC(2100, 0, 1),
-        }),
-      listSkills: () => unused,
-      bundleSkills: () => unused,
-      readSkill: () => unused,
-      authorizeElicitation: () => Effect.void,
-      resumeInvocation: () => Effect.succeed({ status: "completed", value }),
-      findEventSubscription: () => Effect.succeed(null),
-      subscribeEvent: () => unused,
-      unsubscribeEvent: () => unused,
-    };
-    const host = yield* makeMcp({
-      backend,
-      caller: Effect.succeed("test"),
-      mode: Effect.succeed("automatic"),
-      instructions: "# Executor",
-      limits: { ...defaultMcpLimits, results },
-      annotateSkillRead: () => Effect.void,
-    });
-    const send = (id: number, method: string, params: unknown, headers: Record<string, string>) =>
-      Effect.gen(function* () {
-        const answered = { session: "", text: "" };
-        yield* HttpEffect.toHandled(host.http, (_request, response) =>
-          Effect.gen(function* () {
-            const web = HttpServerResponse.toWeb(response, {
-              context: yield* Effect.context<never>(),
-            });
-            answered.session = web.headers.get("mcp-session-id") ?? "";
-            answered.text = yield* Effect.promise(() => web.text());
-          }),
-        ).pipe(
-          Effect.provideService(
-            HttpServerRequest.HttpServerRequest,
-            HttpServerRequest.fromWeb(
-              new Request("http://mcp.test/mcp", {
-                method: "POST",
-                headers: {
-                  "content-type": "application/json",
-                  accept: "application/json, text/event-stream",
-                  ...headers,
-                },
-                body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
-              }),
-            ),
-          ),
-        );
-        return answered;
-      });
-    const { session } = yield* send(
-      0,
-      "initialize",
+    const { call } = yield* notesSession(
       {
-        protocolVersion: protocol,
-        capabilities: {},
-        clientInfo: { name: "test", version: "1" },
+        callTool: ({ app, input }) => Effect.succeed(approvalFor(app, input)),
+        resumeInvocation: () => Effect.succeed({ status: "completed", value }),
       },
-      {},
+      "automatic",
+      { results },
     );
-    const { text } = yield* send(
-      1,
-      "tools/call",
-      { name: "call", arguments: { calls: { path: "tools.notes.save", input: {} } } },
-      { "mcp-session-id": session, "mcp-protocol-version": protocol },
-    );
-    return text;
+    return yield* call("call", { calls: { path: "tools.notes.save", input: {} } });
   }).pipe(Effect.scoped);
