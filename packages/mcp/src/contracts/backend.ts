@@ -1,6 +1,7 @@
 import type { McpAppAccounts, McpTargetInput } from "./targets.ts";
 import type {
   App,
+  AppAccounts,
   Executor,
   ToolCallResult,
   ToolPending,
@@ -38,6 +39,14 @@ export interface PerTool {
 
 export interface AppOnly {
   readonly appOnly?: true | undefined;
+}
+
+export interface NamedToolsOptions {
+  readonly names?: ReadonlyArray<string> | undefined;
+}
+
+export interface NamedOnly {
+  readonly namedOnly?: true | undefined;
 }
 
 export interface SkillsUnavailable {
@@ -164,8 +173,8 @@ export interface McpBackend<E extends Error> {
   ) => Effect.Effect<McpAppAccounts, E>;
   readonly listTools: (
     input: Parameters<Executor["tools"]["list"]>[0],
-    options?: ToolListOptions,
-  ) => Effect.Effect<ToolPage, E>;
+    options?: ToolListOptions & NamedToolsOptions,
+  ) => Effect.Effect<ToolPage & NamedOnly, E>;
   readonly searchableTools: (
     input: Parameters<Executor["tools"]["searchable"]>[0],
     options?: ToolListOptions,
@@ -223,6 +232,7 @@ export interface McpCall {
   readonly path: string;
   readonly stopping: () => boolean;
   readonly insist: (requestId: string) => void;
+  readonly askedWith: (requestId: string, accounts: string) => void;
   readonly ask: (
     requestId: typeof ElicitationRequestId.Type,
     form: Parameters<ElicitationHandler>[0],
@@ -265,6 +275,20 @@ export const CurrentMcpExecution = Context.Reference<string | undefined>(
   "executor/mcp/CurrentExecution",
   { defaultValue: () => undefined },
 );
+
+export interface UsedAccounts {
+  readonly accounts: AppAccounts;
+  readonly pinned: boolean;
+}
+
+export const CurrentUsedAccounts = Context.Reference<Map<AppId, UsedAccounts> | undefined>(
+  "executor/mcp/CurrentUsedAccounts",
+  { defaultValue: () => undefined },
+);
+
+export const AskedAccounts = Context.Reference<string | undefined>("executor/mcp/AskedAccounts", {
+  defaultValue: () => undefined,
+});
 
 export const ToolCallRecorded = Context.Reference<((reference: string) => void) | undefined>(
   "executor/mcp/ToolCallRecorded",

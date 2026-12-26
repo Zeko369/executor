@@ -210,7 +210,11 @@ export const QuestionResend = Schema.Struct({
   form: Schema.Json,
   remaining: Schema.Array(Schema.Struct({ key: Schema.String, form: Schema.Json })),
   pins: Schema.optionalKey(
-    Schema.Struct({ by: Schema.String, accounts: Schema.Array(Schema.String) }),
+    Schema.Struct({
+      by: Schema.String,
+      accounts: Schema.Array(Schema.String),
+      links: Schema.optionalKey(Schema.Array(Schema.String)),
+    }),
   ),
 });
 export type QuestionResend = typeof QuestionResend.Type;
@@ -513,10 +517,18 @@ export const readActive = (apps: ReadonlyArray<string> | "all") =>
 const decodeTools = Schema.decodeUnknownEffect(Schema.Array(McpTool));
 const decodeTool = Schema.decodeUnknownEffect(Schema.NullOr(McpTool));
 
-export const readListedTools = (deployment: string) =>
+// external: Postgres jsonb holds neither U+0000 nor half a surrogate pair, so no stored tool has such a name.
+const storable = (name: string) => !name.includes("\0") && !/\p{Surrogate}/u.test(name);
+
+export const readListedTools = (deployment: string, names?: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql`select d.tools from apps_host_deployments d
+    const tools =
+      names === undefined
+        ? sql`d.tools`
+        : sql`jsonb_path_query_array(d.tools, '$[*] ? (@.name == $names[*])',
+            jsonb_build_object('names', ${JSON.stringify(names.filter(storable))}::jsonb))`;
+    const rows = yield* sql`select ${tools} as tools from apps_host_deployments d
       where d.id = ${deployment}`;
     const row = rows[0];
     return row === undefined ? [] : yield* decodeTools(parsed(row.tools));
@@ -732,13 +744,15 @@ const dateOf = (value: unknown) => (value instanceof Date ? value : new Date(Str
 export const memberLinks = (app: string, userId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql`select l.name, l.account, a.credential_generation
+    const rows = yield* sql`select l.name, l.owner_kind, l.account, a.credential_generation
       from apps_host_account_links l join executor_accounts a on a.id = l.account
       where l.app = ${app} and l.state = 'linked'
         and (l.owner_kind = 'app' or l.user_id = ${userId})
       order by l.name, l.owner_kind, l.account`;
     return rows.map((row) => ({
       name: String(row.name),
+      account: String(row.account),
+      shared: row.owner_kind === "app",
       stamp: `${String(row.name)}=${String(row.account)}@${String(row.credential_generation)}`,
     }));
   });
