@@ -148,6 +148,40 @@ export const invariants = {
       "Only Cloud has this queue. A journey cannot cancel dozens of a program's requests at a service or count what the service has at once.",
     imports: ["../testing/outbound-queue/workerd.ts", "../testing/production-workers.ts"],
   },
+  "cloud-reports-every-failure-of-its-own": {
+    file: "apps/hosted/cloud/test/expected-errors.test.ts",
+    rule: "Cloud reports to Sentry every failure that can be Executor's: its app runtime, builds, storage, workflow engine and network, a service it got no answer from, and any failure it does not recognize. Of failures that a connected service, a customer's sign-in or an app's own code answered with, and of callers that left, it reports one in a hundred, tagged as a sample. A service that rejects an OAuth client counts as a refusal, and so does a 4xx answer to a sign-in renewal that gives no usable reason. When Executor's network could not reach a service, the network's own report is always sent and the app error that follows is sampled. So a flood of them cannot use up the month's reports, and a sudden rise still shows.",
+    whyNoSurface:
+      "Only Sentry receives these reports. The test reads the requests that the reporter sends.",
+    imports: ["../testing/failures.ts", "../testing/sent-reports.ts"],
+  },
+  "cloud-dropped-cache-reads-run-once-more": {
+    file: "apps/hosted/cloud/test/cache-calls.test.ts",
+    rule: "When Cloudflare drops a call to an app's cache, a read or an acquire runs once more, after a random wait of a tenth to half a second, unless Cloudflare says the object is overloaded. A write, publish, claim, renew, release or invalidate never runs again. The next call always uses a new connection, and the trace records why the call was dropped. A cache that answers with an error is not asked again.",
+    whyNoSurface:
+      "Only Cloudflare drops a call between a Worker and a Durable Object, and no request can ask for it. The test drops the calls itself.",
+    imports: [
+      "../testing/dropped-calls.ts",
+      "../../../../packages/app-cache/testing/node-sqlite.ts",
+    ],
+  },
+  "cloud-repeated-acquire-claims-once": {
+    file: "apps/hosted/cloud/test/cache-calls.test.ts",
+    rule: "When the answer to an acquire is lost after the cache claimed the load, the repeated acquire gets no second lease and stores no value. So the caller waits or loads without publishing, as it does when another caller holds the load.",
+    whyNoSurface:
+      "Only Cloudflare can lose an answer after the cache has done the work. The test loses it itself and reads the store.",
+    imports: [
+      "../testing/dropped-calls.ts",
+      "../../../../packages/app-cache/testing/node-sqlite.ts",
+    ],
+  },
+  "cache-writes-do-not-crowd-the-store": {
+    file: "packages/sdk/test/cache-slots.test.ts",
+    rule: "On a host that limits cache writes, as Cloud does, one run of an app has at most that many writes open at its store, and the others wait without taking a place from reads. So a run that saves several large catalogs never makes the store's queue so slow that Cloudflare refuses all calls to it.",
+    whyNoSurface:
+      "Cloudflare refuses calls to a Durable Object only when its requests queued for too long, which a journey cannot bring about. The test has a store that works on one write at a time and refuses in the same way.",
+    imports: ["../testing/busy-store.ts"],
+  },
   "cloud-cancelled-app-requests-are-not-errors": {
     file: "apps/hosted/cloud/test/cancelled-outbound.test.ts",
     rule: "When an app cancels its own request to a service, Cloud's trace records that request as 499 and not as an error, and nothing is reported. A service's own answer keeps its status, 503 included, and a request Executor could not send is still answered with 502 and reported.",
@@ -1502,6 +1536,13 @@ export const invariants = {
       "The build is tooling, not the product. A run that reads dist while another command in the same checkout rebuilds it fails at its product's start, for a reason that is not the code under test, and only when the two happen to overlap.",
     imports: ["../../packages/apps/scripts/publish-build.ts", "@effect/platform-node", "node:fs"],
   },
+  "dashboard-translated-pages-keep-working": {
+    file: "packages/dashboard-start/test/translated-pages.test.ts",
+    rule: "When the browser translates a dashboard page, and so replaces the texts that React made, the page keeps updating: every text and element appears in its place and goes when it should, whether it was translated or not. Removing something that was never on the page still fails.",
+    whyNoSurface:
+      "The browsers of the journeys cannot translate a page. The test replaces the texts the way page translation does.",
+    imports: ["./translated-dom.ts", "react"],
+  },
   "route-drawn-marker-installed-once": {
     file: "packages/dashboard-start/test/route-drawn.test.ts",
     rule: "Making any number of routers over one route tree leaves each route's component, error and not-found views, and a router's default views, wrapped with the drawn marker exactly once: the views after the hundredth router are the same functions as after the first.",
@@ -2732,10 +2773,42 @@ export const invariants = {
   },
   "app-cache-size-limits-refuse-growth": {
     file: "packages/app-cache/test/stored-size.test.ts",
-    rule: "A cache at its total byte limit accepts rewrites that keep an entry's size and refuses a new or larger entry with the limit it exceeded. A refused write changes neither the entries nor their usage.",
+    rule: "A cache at its total byte limit accepts rewrites that keep an entry's size. An entry larger than the limit for one entry is refused with that limit, and changes neither the entries nor their usage.",
     whyNoSurface:
       "A caller sees only a capacity failure, and filling an app's cache to the byte through its tools takes 128 MB of upstream responses. The test fills the store directly.",
     imports: ["../testing/node-sqlite.ts", "../../apps-host/testing/prepare-records.ts"],
+  },
+  "app-cache-full-makes-room": {
+    file: "packages/app-cache/test/full-cache.test.ts",
+    rule: "When an app's cache passes 128 MB, the store removes the entries written longest ago, at most about a twentieth of the cache at once, and takes the write. The write's own entries stay, and so does the lease of an entry that is being loaded.",
+    whyNoSurface:
+      "Filling an app's cache takes 128 MB of upstream answers, and no surface shows which entries went. The test fills the store directly.",
+    imports: ["../testing/node-sqlite.ts"],
+  },
+  "app-cache-many-entries-make-room": {
+    file: "packages/app-cache/test/full-cache.test.ts",
+    rule: "When an app's cache passes 100,000 entries, the store removes at most about a twentieth of them and takes the write, so it never holds more than the limit.",
+    whyNoSurface:
+      "No surface shows how many entries a cache holds. The test writes them to the store directly.",
+    imports: ["../testing/node-sqlite.ts"],
+  },
+  "app-cache-eviction-keeps-to-its-own-entries": {
+    file: "packages/app-cache/test/full-cache.test.ts",
+    rule: "When the cache store makes room, it changes nothing in the app's storage except cache entries and their usage. Every other table keeps every row, and so does another app's store.",
+    whyNoSurface:
+      "A caller sees its own cache and data, never every table of the store. The test compares the whole database before and after.",
+    imports: ["../testing/node-sqlite.ts"],
+  },
+  "app-cache-evicted-catalogs-load-again": {
+    file: "packages/apps/test/full-cache.test.ts",
+    rule: "When a full cache removes part of a kept MCP or GraphQL catalog, the entry that names its parts goes first. So the next list or call loads the catalog again, instead of failing or saying that a tool does not exist, also when the catalog was refreshed up to an hour after its parts were written.",
+    whyNoSurface:
+      "Reaching it takes 128 MB of cached answers, and the time between a catalog's parts and its last refresh. The test fills the store and moves its stored times.",
+    imports: [
+      "../../app-cache/testing/node-sqlite.ts",
+      "../src/implementation/cache.ts",
+      "../src/implementation/catalog-cache.ts",
+    ],
   },
   "app-cache-unchanged-rewrites-write-nothing": {
     file: "packages/app-cache/test/unchanged-rewrites.test.ts",
