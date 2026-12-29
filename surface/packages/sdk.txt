@@ -7649,7 +7649,9 @@
 @executor-js/sdk  ToolCallFailed  value{1}.tool: brand<NonEmptyString, "ToolName">
 @executor-js/sdk  ToolCallFailed  value{1}.version: brand<String, "dpl">
 @executor-js/sdk  ToolCallKindObserved  const
-@executor-js/sdk  ToolCallKindObserved  value: Reference<(kind: "mutation" | "query") => void | undefined>
+@executor-js/sdk  ToolCallKindObserved  value: Reference<undefined | {1}>
+@executor-js/sdk  ToolCallKindObserved  value{1}.known: (kind: "mutation" | "query") => void
+@executor-js/sdk  ToolCallKindObserved  value{1}.looking: (lookup: Fiber<"mutation" | "query" | undefined, never>) => void
 @executor-js/sdk  ToolCallResult  const, type
 @executor-js/sdk  ToolCallResult  type: (typeof ToolCallResult)["Type"]
 @executor-js/sdk  ToolCallResult  value: Union<readonly [typeof ToolCompleted, typeof ToolPending]>
@@ -7889,6 +7891,7 @@
 @executor-js/sdk  ToolSearchInput.outline?: undefined | {1}
 @executor-js/sdk  ToolSearchInput.outline?{1}.described: number
 @executor-js/sdk  ToolSearchInput.outline?{1}.tools: number
+@executor-js/sdk  ToolSearchInput.presence?: true | undefined
 @executor-js/sdk  ToolSearchInput.query: string
 @executor-js/sdk  ToolSearchInput.targets: ReadonlyArray<ToolSearchTarget>
 @executor-js/sdk  ToolSearchItem  interface
@@ -7907,6 +7910,7 @@
 @executor-js/sdk  ToolSearchListing  value: brand<String, "ToolSearchListing">
 @executor-js/sdk  ToolSearchPage  interface
 @executor-js/sdk  ToolSearchPage.items: ReadonlyArray<ToolSearchItem>
+@executor-js/sdk  ToolSearchPage.lists?: ReadonlyArray<number> | undefined
 @executor-js/sdk  ToolSearchPage.missing: ReadonlyArray<number>
 @executor-js/sdk  ToolSearchPage.remaining: number
 @executor-js/sdk  ToolSearchPage.unlisted?: ReadonlyArray<number> | undefined
