@@ -23,6 +23,7 @@ import { appCacheNamespace, type HostApiCheck } from "../contracts/host-api.ts";
 import { type AccountId, type OwnerId, StorageError } from "../contracts/shared.ts";
 import type { makeOAuth } from "./oauth.ts";
 import { makeHandoff } from "./handoff.ts";
+import { makeListingRoom } from "./listing-room.ts";
 import { joinWork } from "./shared-work.ts";
 import { resolve, type InvocationSnapshot } from "./tools.ts";
 import { accountAuthority } from "./selection.ts";
@@ -142,6 +143,7 @@ export const makeDeclarationCache = (
     renewed: () => {
       renewals = Math.max(0, renewals - 1);
     },
+    room: makeListingRoom(),
   };
 };
 

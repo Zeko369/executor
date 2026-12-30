@@ -1,3 +1,4 @@
+import { requestBodyLimits, withRequestBodyLimit } from "@executor-js/utils/request-body";
 import { appsHostPlane, newFormatDeclared } from "@executor-js/apps-host/portable";
 import { localSourceFormatter } from "@executor-js/app-management/source-format";
 import { mcpWhoamiPath } from "@executor-js/mcp-auth";
@@ -183,8 +184,11 @@ const installationIdentity = (directory: string) =>
 export const localApi = (
   config: ServerConfig,
   crypto: Crypto,
-  existingAuth: LocalAuth | Effect.Effect<LocalAuth, StartupFailed> | undefined,
-  options: LocalServerOptions,
+  existingAuth:
+    | LocalAuth
+    | Effect.Effect<LocalAuth, StartupFailed | LocalConfigurationError>
+    | undefined,
+  options: LocalServerOptions & { readonly dataAccepted?: Deferred.Deferred<void> },
 ) =>
   Layer.unwrap(
     Effect.gen(function* () {
@@ -200,7 +204,7 @@ export const localApi = (
         {
           auth: authWork,
           serverId: installationIdentity(directory),
-          opened: openStorage(directory),
+          opened: openStorage(directory, options.dataAccepted),
           appsPlatform: appsPlatformOn,
           httpClient: safeHttpClient(config.urlPolicy),
           framework: shippedFramework.pipe(startupPhase("runtime")),
@@ -725,7 +729,11 @@ export const localApi = (
                     requestTiming,
                   )
                 : appHandler.pipe(requestTiming);
-          }).pipe(recordRequestRejections, Effect.provideService(CurrentActor, localActor)),
+          }).pipe(
+            withRequestBodyLimit(requestBodyLimits.toolInput),
+            recordRequestRejections,
+            Effect.provideService(CurrentActor, localActor),
+          ),
         ),
       );
     }),

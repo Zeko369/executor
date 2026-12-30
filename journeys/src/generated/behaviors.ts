@@ -1,5 +1,6 @@
 export const behaviorIds = [
   "accounts.app-accounts/api-credential-check",
+  "accounts.app-accounts/changed-executor-app",
   "accounts.app-accounts/link-existing",
   "accounts.app-accounts/only-editors-link-app-accounts",
   "accounts.app-accounts/reconnect-refused-account",
@@ -405,6 +406,7 @@ export const behaviorIds = [
   "tools.executor-app/own-account-kept",
   "tools.executor-app/send-feedback",
   "tools.find-and-call/api-call",
+  "tools.find-and-call/app-tool-inputs",
   "tools.find-and-call/call",
   "tools.find-and-call/call-failed-read",
   "tools.find-and-call/call-needs-approval",
@@ -415,6 +417,7 @@ export const behaviorIds = [
   "tools.find-and-call/describe-unknown-path",
   "tools.find-and-call/local-stdio",
   "tools.find-and-call/outbound-websocket",
+  "tools.find-and-call/request-too-large",
   "tools.find-and-call/search-by-words",
   "tools.find-and-call/search-pages",
   "tools.find-and-call/unavailable-app",

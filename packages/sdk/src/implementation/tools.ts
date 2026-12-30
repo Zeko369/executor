@@ -20,6 +20,7 @@ import {
 import { HttpServerRequest } from "effect/http";
 import type { HostCrypto } from "./host-crypto.ts";
 import { appCacheNamespace } from "../contracts/host-api.ts";
+import { listingRoomCallWaitMillis } from "../contracts/declarations.ts";
 import {
   CacheHintBook,
   CachePrefetchCalls,
@@ -139,6 +140,7 @@ import {
   type SelectionAccountsRead,
 } from "./selection.ts";
 import type { Listings, SearchableAhead, ToolListing } from "./listings.ts";
+import { withListingUse } from "./listing-room.ts";
 import { pageStart, pageTools } from "./tool-pages.ts";
 import { ownsDatabase } from "../contracts/apps.ts";
 
@@ -987,13 +989,15 @@ export const makeTools = (
       scheduledTools: boolean,
     ) => Effect.Effect<A, Effect.Error<ReturnType<typeof runtime.index>>, R>,
   ) =>
-    inspectRenewing(state, context, (context) =>
-      read(
+    inspectRenewing(state, context, (context) => {
+      const { toolIndex, scheduledTools } = state.version.requirements.capabilities ?? {};
+      const evaluation = read(
         inspection(state, context),
-        state.version.requirements.capabilities?.toolIndex === true,
-        state.version.requirements.capabilities?.scheduledTools === true,
-      ),
-    );
+        toolIndex === true,
+        scheduledTools === true,
+      );
+      return listings.patient(evaluation);
+    });
   const inspectTool = (state: InvocationSnapshot, name: ToolName, context: InvocationContext) =>
     runtime.inspect(
       state.version.requirements.capabilities?.toolIndex === true
@@ -1020,18 +1024,25 @@ export const makeTools = (
         });
       });
   const describe = (state: InvocationSnapshot, context: InvocationContext, name: ToolName) =>
-    inspectRenewing(state, context, (context) => inspectTool(state, name, context)).pipe(
-      Effect.flatMap(found(state, name)),
-    );
+    listings
+      .whole(
+        state,
+        inspectRenewing(state, context, (context) => inspectTool(state, name, context)),
+      )
+      .pipe(Effect.flatMap(found(state, name)));
   const catalogKind = (state: InvocationSnapshot, context: InvocationContext, name: ToolName) =>
-    inspectTool(state, name, context).pipe(
-      Effect.catch((error) =>
-        renewOnce(state, context, error).pipe(
-          Effect.flatMap((renewal) => failCatalog(state, error, renewal)),
+    listings
+      .whole(
+        state,
+        inspectTool(state, name, context).pipe(
+          Effect.catch((error) =>
+            renewOnce(state, context, error).pipe(
+              Effect.flatMap((renewal) => failCatalog(state, error, renewal)),
+            ),
+          ),
         ),
-      ),
-      Effect.flatMap(found(state, name)),
-    );
+      )
+      .pipe(Effect.flatMap(found(state, name)));
   const kindOf = (
     state: InvocationSnapshot,
     context: InvocationContext,
@@ -1045,17 +1056,26 @@ export const makeTools = (
             followChanges: false,
             resolved: context,
             authorized: true,
+            ...(state.version.requirements.capabilities?.toolIndex === true
+              ? { roomWaitMillis: listingRoomCallWaitMillis }
+              : {}),
           })
           .pipe(
             Effect.map((listing) => listing.items.find((tool) => tool.name === name)),
-            Effect.catchTag("ToolListingTimedOut", () => Effect.succeed(undefined)),
+            Effect.catchTags({
+              ToolListingTimedOut: () => Effect.succeed(undefined),
+              ToolListingBusy: () => Effect.succeed(undefined),
+            }),
             Effect.flatMap((listed) =>
               listed === undefined ? catalogKind(state, context, name) : Effect.succeed(listed),
             ),
             Effect.map((tool): ToolKind | undefined =>
               tool.readOnly === true ? "query" : "mutation",
             ),
-            Effect.catchTag("ToolNotFound", () => Effect.succeed(undefined)),
+            Effect.catchTags({
+              ToolNotFound: () => Effect.succeed(undefined),
+              ToolListingBusy: () => Effect.succeed(undefined),
+            }),
             Effect.withSpan("sdk.tools.kind"),
           )
       : Effect.succeed(kind);
@@ -1412,26 +1432,28 @@ export const makeTools = (
         ),
       ),
     list: (input: Parameters<Executor["tools"]["list"]>[0], options?: ToolListOptions) =>
-      Effect.gen(function* () {
-        const state = yield* listed(input);
-        const listing = yield* listings.read(state, listingOf(state), options);
-        const start = pageStart(listing, input.cursor);
-        const selected = yield* pageTools(
-          listing,
-          start,
-          input.limit ?? 2_000,
-          options?.unboundedPages === true ? undefined : toolPageChars,
-        );
-        const last = selected.at(-1);
-        return {
-          ...listing.catalog,
-          routers: listing.routers,
-          items: selected,
-          ...(last !== undefined && listing.items.length > start + selected.length
-            ? { next: Cursor.make(last.name) }
-            : {}),
-        };
-      }).pipe(Effect.withSpan("sdk.tools.list")),
+      withListingUse((room) =>
+        Effect.gen(function* () {
+          const state = yield* listed(input);
+          const listing = yield* listings.read(state, listingOf(state), { room, ...options });
+          const start = pageStart(listing, input.cursor);
+          const selected = yield* pageTools(
+            listing,
+            start,
+            input.limit ?? 2_000,
+            options?.unboundedPages === true ? undefined : toolPageChars,
+          );
+          const last = selected.at(-1);
+          return {
+            ...listing.catalog,
+            routers: listing.routers,
+            items: selected,
+            ...(last !== undefined && listing.items.length > start + selected.length
+              ? { next: Cursor.make(last.name) }
+              : {}),
+          };
+        }),
+      ).pipe(Effect.withSpan("sdk.tools.list")),
     searchable: (
       input: Omit<Parameters<Executor["tools"]["list"]>[0], "cursor" | "limit">,
       options?: ToolListOptions,
@@ -1481,15 +1503,17 @@ export const makeTools = (
         };
       }).pipe(Effect.withSpan("sdk.tools.scheduled")),
     index: (input: Parameters<Executor["tools"]["index"]>[0]) =>
-      Effect.gen(function* () {
-        const state = yield* listed(input);
-        const listing = yield* listings.read(state, listingOf(state));
-        return {
-          ...listing.catalog,
-          routers: listing.routers,
-          items: listing.items.map(summarizeTool),
-        };
-      }).pipe(Effect.withSpan("sdk.tools.index")),
+      withListingUse((room) =>
+        Effect.gen(function* () {
+          const state = yield* listed(input);
+          const listing = yield* listings.read(state, listingOf(state), { room });
+          return {
+            ...listing.catalog,
+            routers: listing.routers,
+            items: listing.items.map(summarizeTool),
+          };
+        }),
+      ).pipe(Effect.withSpan("sdk.tools.index")),
     get: (input: Parameters<Executor["tools"]["get"]>[0]) =>
       Effect.gen(function* () {
         const state = yield* listed(input);

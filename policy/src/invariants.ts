@@ -224,6 +224,13 @@ export const invariants = {
       "The app stopped waiting for the cancelled request, so no surface receives its status. It shows only in Cloud's own traces.",
     imports: ["../src/implementation/app-egress.ts"],
   },
+  "cloud-sign-in-library-shared-once-started": {
+    file: "apps/hosted/cloud/test/auth-start.test.ts",
+    rule: "Requests share the sign-in library only once it has started.",
+    whyNoSurface:
+      "When the library has started is internal to a server. The test runs the library in Cloudflare's own runtime with Cloud's settings.",
+    imports: ["../testing/auth-start/workerd.ts", "../testing/production-workers.ts"],
+  },
   "cloud-mcp-half-sent-requests-stop-at-the-gateway": {
     file: "apps/hosted/cloud/test/client-left.test.ts",
     rule: "When an MCP client leaves before it has sent its whole request, Cloud stops there: the session never receives it, and it is traced as 499 with when the client left.",
@@ -809,6 +816,107 @@ export const invariants = {
       "No surface can delay one read of a stored listing past another. The test stores both.",
     imports: ["../testing/large-listing.ts"],
   },
+  "listings-share-bounded-room": {
+    file: "packages/sdk/test/listing-room.test.ts",
+    rule: "A process counts the memory of the tool listings it reads, evaluates and writes at the same time, and starts no more of them than fit its limits. Ordinary and large listings have limits of their own. A listing larger than the limit is prepared with no other large one beside it. Every reader gets its own whole listing or an error that says the server is busy, and a small listing never waits.",
+    whyNoSurface:
+      "A surface shows only the listing itself. The test counts what is prepared together on a test clock.",
+    imports: ["../testing/listing-room.ts"],
+  },
+  "a-wait-for-listing-room-ends": {
+    file: "packages/sdk/test/listing-room.test.ts",
+    rule: "A reader waits 30 seconds for room for a listing, then fails with ToolListingBusy. The app is not remembered as failing, and the same read works once there is room.",
+    whyNoSurface:
+      "No surface can keep a server's room taken for 30 seconds. The test does on a test clock.",
+    imports: ["../testing/listing-room.ts"],
+  },
+  "listing-room-is-given-back": {
+    file: "packages/sdk/test/listing-room.test.ts",
+    rule: "The room of a listing is free at once when its answer is written or when its read fails, is refused or is cancelled, at any moment. An evaluation that others may still use keeps its room until it is saved.",
+    whyNoSurface:
+      "A surface shows only how long the next answer takes. The test asks for all of the room afterwards.",
+    imports: ["../testing/listing-room.ts"],
+  },
+  "a-page-nobody-takes-gives-its-room-back": {
+    file: "packages/sdk/test/listing-room.test.ts",
+    rule: "A page being sent counts until its client has it all. When the client takes nothing for five seconds, as after it left, the page counts no longer.",
+    whyNoSurface:
+      "No surface can stop between two parts of one answer. The test sends a page on a test clock.",
+    imports: ["../testing/listing-room.ts"],
+  },
+  "large-listing-readers-share-an-evaluation": {
+    file: "packages/sdk/test/listing-room.test.ts",
+    rule: "While a large listing is evaluated for one reader, another reader of the same listing waits for that evaluation and gets its result, also when it takes longer than a wait for room may.",
+    whyNoSurface:
+      "A surface cannot make an app's listing take a chosen time on a server's clock. The test counts evaluations on a test clock.",
+    imports: ["../testing/listing-room.ts"],
+  },
+  "listing-refreshes-give-way-to-readers": {
+    file: "packages/sdk/test/listing-room.test.ts",
+    rule: "A background refresh takes room only once its app has answered, and while it waits for room every reader goes first. At most four refreshes of listings that need room run at once. One that did not start is started by a later read.",
+    whyNoSurface:
+      "A surface cannot tell a refresh that waits from one that is slow. The test counts evaluations on a test clock.",
+    imports: ["../testing/listing-room.ts"],
+  },
+  "a-listing-refresh-keeps-no-earlier-listing": {
+    file: "packages/sdk/test/listing-room.test.ts",
+    rule: "While a background refresh runs, nothing in it refers to the listing that its reader was given, so that listing's memory is free once the reader is done.",
+    whyNoSurface:
+      "Memory is not visible on a surface. The test collects garbage and looks for the listing.",
+    imports: ["../testing/listing-memory.ts"],
+  },
+  "calls-hardly-wait-for-large-listings": {
+    file: "packages/sdk/test/listing-room.test.ts",
+    rule: "A read that only looks one tool up for a call waits at most one second for room.",
+    whyNoSurface: "The call then asks the app about that tool, with the same result.",
+    imports: ["../testing/listing-room.ts"],
+  },
+  "whole-listing-lookups-are-counted": {
+    file: "packages/sdk/test/listing-room.test.ts",
+    rule: "An app that cannot answer for one tool, or for its schedules alone, answers with its whole listing, which takes room like a read does. After 30 seconds without room, looking a tool up ends with ToolListingBusy, and a tool call goes on as if the tool may write. Reading schedules waits as long as it takes, and never starts without room.",
+    whyNoSurface: "The result is the same. The test fills the room on a test clock.",
+    imports: ["../testing/listing-room.ts"],
+  },
+  "a-saved-listing-is-sized-before-it-is-unpacked": {
+    file: "packages/sdk/test/listing-room.test.ts",
+    rule: "The size of a saved listing is known, exactly, from its packed copy. A reader that has to wait for room drops that copy and reads it again afterwards, and one whose copy is no longer wanted never unpacks it.",
+    whyNoSurface: "The result is the same. The test counts the reads and compares the size.",
+    imports: ["../testing/packed-lists.ts"],
+  },
+  "packed-app-answers-are-the-same": {
+    file: "packages/sdk/test/listing-room.test.ts",
+    rule: "A large answer of an app that travels packed unpacks to exactly the text the app gave, and says its size in advance.",
+    whyNoSurface: "A client reads the same answer either way. The test compares texts.",
+    imports: ["../testing/packed-lists.ts"],
+  },
+  "listing-room-passes-between-requests": {
+    file: "packages/sdk/test/listing-room.test.ts",
+    rule: "On Workers, room for tool listings passes between requests of one isolate: a request that waits goes on as soon as another gives its room back. When a request ended without doing so, the next one goes on seconds later.",
+    whyNoSurface:
+      "Requests that share an isolate cannot be arranged from outside. The test runs them in one local workerd.",
+    imports: ["../testing/listing-room-workerd.ts"],
+  },
+  "hosted-tool-pages-answer-the-same-json": {
+    file: "apps/hosted/server/test/tool-page-response.test.ts",
+    rule: "The hosted tools list answers a page with the JSON its schema gives, as application/json and with its exact length, whatever its size.",
+    whyNoSurface:
+      "A client reads the same JSON either way. The test compares the bytes and headers of pages of many sizes.",
+    imports: ["../testing/tool-page-response.ts"],
+  },
+  "hosted-tool-pages-wait-packed": {
+    file: "apps/hosted/server/test/tool-page-response.test.ts",
+    rule: "A large page of the hosted tools list is counted in full while it is sent. When its client takes nothing for a second or two, what is left is packed and counted as such, and it arrives whole when the client goes on. When the client leaves, nothing of it is counted.",
+    whyNoSurface:
+      "A client reads the same JSON either way. The test reads a page in parts and records what is counted.",
+    imports: ["../testing/tool-page-response.ts"],
+  },
+  "tool-pages-in-pieces-are-the-same": {
+    file: "packages/sdk/test/listing-room.test.ts",
+    rule: "A page of tools written tool by tool is byte for byte the text its schema gives when encoded whole, and the pages of a listing hold every tool exactly once, in order.",
+    whyNoSurface:
+      "A client reads the same JSON either way, so no surface shows how it was written.",
+    imports: ["../testing/listing-room.ts"],
+  },
   "cloud-mcp-listing-waits-its-turn": {
     file: "apps/hosted/cloud/test/mcp-listing-queue.test.ts",
     rule: "A Cloud MCP session runs at most 64 list requests at once. Later ones wait and start in the order they came, and a request that fails or leaves, waiting or running, gives its place to the next. One that waits 30 seconds is answered 503 with Retry-After, having done nothing. Tool calls, direct reads such as skills/get, open streams, answers to questions, notifications, initialize and JSON-RPC batches, which can carry tool calls, never wait.",
@@ -1048,6 +1156,44 @@ export const invariants = {
       "fumadb-effect/pglite",
     ],
   },
+  "removed-organization-changes-no-seats": {
+    file: "apps/hosted/cloud/test/removed-organization-seats.test.ts",
+    rule: "A removed organization is not among those whose seats are checked, and nothing is sent to billing or recorded for it, also when it is removed while its billing is being read. Every other organization's seats are sent and recorded as before.",
+    whyNoSurface:
+      "Billing is an outside service, and a request cannot remove an organization while its billing is being read.",
+    imports: ["../testing/removed-organization-seats.ts"],
+  },
+  "suspended-owner-sets-up-no-webhook": {
+    file: "packages/sdk/test/webhook-source-suspension.test.ts",
+    rule: "While its owner is suspended, a webhook source waiting to be set up is left as it is, and does not keep another owner's source from being set up or tried again, even when it waited longer and fills the sweep. It is set up once the suspension ends.",
+    whyNoSurface:
+      "Which waiting sources a sweep takes, and in which order, shows only inside the sweep; a request cannot fill one with a suspended owner's sources.",
+    imports: [
+      "../src/contracts/app-slug.ts",
+      "../src/contracts/shared.ts",
+      "../src/implementation/database.ts",
+      "../src/implementation/host-crypto.ts",
+      "../src/implementation/storage.ts",
+      "../src/implementation/webhook-sources.ts",
+      "fumadb-effect/pglite",
+    ],
+  },
+  "suspended-owner-starts-no-run": {
+    file: "packages/sdk/test/scheduled-run-suspension.test.ts",
+    rule: "While its owner is suspended, a due schedule runs nothing and records no run, also when the suspension begins as the run is claimed. The schedule stays enabled with its next occurrence ahead, and runs again once the suspension ends. A run whose approval was just answered is cancelled without calling its tool. When the host cannot tell, nothing runs and the work stays due.",
+    whyNoSurface:
+      "A request cannot begin a suspension at the moment a run is claimed, or make the host's answer unreadable.",
+    imports: [
+      "../src/contracts/app-slug.ts",
+      "../src/contracts/schedules.ts",
+      "../src/contracts/shared.ts",
+      "../src/implementation/database.ts",
+      "../src/implementation/host-crypto.ts",
+      "../src/implementation/schedules.ts",
+      "../src/implementation/storage.ts",
+      "fumadb-effect/pglite",
+    ],
+  },
   "scheduled-run-outlives-its-coordinator": {
     file: "packages/sdk/test/scheduled-run-leases.test.ts",
     rule: "A run executing under a lease stays running, and is never executed twice, however often a new coordinator recovers its runner. The executor renews the lease, and the next wake is no later than its end. A run whose executor stops renewing ends once the lease has passed: as RunnerStoppedBeforeStart and due again once if its tool was not called, otherwise as RunnerStopped and never repeated.",
@@ -1179,6 +1325,55 @@ export const invariants = {
       "The removal finishes in the background after the organization can no longer be read. The test runs its steps on the real storage.",
     imports: ["../testing/organization-removal.ts"],
   },
+  "organization-removal-can-send-nothing": {
+    file: "apps/hosted/server/test/organization-removal.test.ts",
+    rule: "A removal whose run an operator starts with send-nothing erases the organization's apps, accounts, sign-ins and webhooks as every removal does, and sends no request to the services they were connected to. A run started again from the same input keeps that. Every other removal ends its sign-ins at their services. A run started with an unknown field erases nothing.",
+    whyNoSurface:
+      "No surface starts such a run: only an operator can, at the workflow engine. The test runs its steps on the real storage.",
+    imports: ["../testing/organization-removal-services.ts"],
+  },
+  "organization-removal-clears-history-in-groups": {
+    file: "apps/hosted/server/test/organization-removal.test.ts",
+    rule: "Before an organization's other records go, its removal deletes its finished scheduled runs, finished workflow runs, logged tool calls and the versions no app or workflow uses, in small groups with a pause between them. Unfinished runs and their versions stay for the later steps. A turn that has taken long enough ends, and the next one goes on from there. Another organization's history stays.",
+    whyNoSurface:
+      "The removal finishes in the background after the organization can no longer be read. The test runs its steps on the real storage.",
+    imports: ["../testing/organization-history.ts"],
+  },
+  "organization-removal-never-starts-over": {
+    file: "apps/hosted/server/test/organization-removal.test.ts",
+    rule: "A turn of clearing an organization's history starts at the time where the last one stopped, so its work doesn't grow with what is already gone. A run from before that time that finishes only now is left to the later steps.",
+    whyNoSurface:
+      "The removal finishes in the background after the organization can no longer be read. The test finishes an early run between two turns and looks at the real storage.",
+    imports: ["../testing/organization-history.ts"],
+  },
+  "organization-removal-reads-only-its-own-history": {
+    file: "apps/hosted/server/test/organization-removal.test.ts",
+    rule: "Clearing an organization's scheduled runs and logged tool calls reads them in order of time through the index that starts with their owner, whatever share of the table is theirs, so its work doesn't grow with other organizations' history.",
+    whyNoSurface:
+      "The removal finishes in the background after the organization can no longer be read. The test asks the database how it answers each read.",
+    imports: ["../testing/organization-history.ts"],
+  },
+  "organization-removal-deletes-its-record-by-index": {
+    file: "apps/hosted/server/test/organization-removal.test.ts",
+    rule: "Deleting an organization's own record looks for its remaining tool calls through an index and never reads the whole log, also while the database's statistics still count the calls that were cleared.",
+    whyNoSurface:
+      "The removal finishes in the background after the organization can no longer be read. The test counts the database's full reads of the log.",
+    imports: ["../testing/organization-history.ts"],
+  },
+  "organization-removal-cancels-billing-first": {
+    file: "apps/hosted/server/test/organization-removal.test.ts",
+    rule: "Removing an organization cancels its billing before any other step, so it isn't charged while the rest of the removal takes its time.",
+    whyNoSurface:
+      "The removal runs in the background after the organization can no longer be read. The test cancels through a stand-in and looks at the real storage at that moment.",
+    imports: ["../testing/organization-history.ts"],
+  },
+  "organization-removal-waits-for-large-vacuums": {
+    file: "apps/hosted/server/test/organization-removal.test.ts",
+    rule: "While the database vacuums a table of half a gibibyte or more, removing an organization deletes none of its history, and it goes on once the vacuum has ended. A vacuum of a smaller table doesn't hold it up.",
+    whyNoSurface:
+      "Neither the vacuum nor the wait shows in the product. The test puts the vacuum's process and lock where the database lists them.",
+    imports: ["../testing/organization-history.ts"],
+  },
   "hosted-background-links-carry-the-stored-provider": {
     file: "apps/hosted/server/test/background-account-links.test.ts",
     rule: "The app links and user links a hosted product gives background work name the provider each account was connected to, including one the app no longer requires, so a schedule or webhook runs on the accounts of the provider it requires now.",
@@ -1192,6 +1387,34 @@ export const invariants = {
     whyNoSurface:
       "Linking refuses these accounts, and removing a member or an account removes its links. The test writes the links a race could leave behind.",
     imports: ["../testing/background-account-links.ts"],
+  },
+  "hosted-changed-executor-app-uses-chosen-accounts": {
+    file: "apps/hosted/server/test/executor-app-links.test.ts",
+    rule: "The Executor app an organization starts with is linked automatically to an account of each owner and admin while it runs the version Executor supplied. When someone activates another version, that person's link and the links people chose stay, the other automatic links end with the keys Executor made for them, and no link is made automatically until the supplied version runs again. A person whose link ended decides whether to link an account.",
+    whyNoSurface:
+      "The Executor app and its links are set up in the background from published packages, which the hosted test hosts do not have. The test runs the hosted rules on the real storage.",
+    imports: ["../testing/executor-app-links.ts"],
+  },
+  "hosted-executor-app-updates-keep-links": {
+    file: "apps/hosted/server/test/executor-app-links.test.ts",
+    rule: "A version of the Executor app that Executor itself supplies keeps every link and key, and counts as the supplied version from then on, so a new owner or admin gets an account linked automatically.",
+    whyNoSurface:
+      "The Executor app and its links are set up in the background from published packages, which the hosted test hosts do not have. The test runs the hosted rules on the real storage.",
+    imports: ["../testing/executor-app-links.ts"],
+  },
+  "hosted-executor-app-links-leave-other-apps-alone": {
+    file: "apps/hosted/server/test/executor-app-links.test.ts",
+    rule: "When an automatic link of the Executor app ends, an account its person also linked to another app keeps its key, so the other app keeps working.",
+    whyNoSurface:
+      "The Executor app and its links are set up in the background from published packages, which the hosted test hosts do not have. The test runs the hosted rules on the real storage.",
+    imports: ["../testing/executor-app-links.ts"],
+  },
+  "hosted-executor-app-version-and-links-change-together": {
+    file: "apps/hosted/server/test/executor-app-links.test.ts",
+    rule: "Activating another version of the Executor app and ending its automatic links are one change: when the links or keys cannot be updated, the app keeps the version, links and keys it had.",
+    whyNoSurface:
+      "No surface can make this one write fail while the rest succeeds. The test has the database refuse it.",
+    imports: ["../testing/executor-app-links.ts"],
   },
   "required-accounts-as-the-full-read": {
     file: "apps/hosted/server/test/required-accounts.test.ts",
@@ -2727,6 +2950,51 @@ export const invariants = {
       "lab starts Cloud only as local development on loopback; production and deployed stages cannot be started by a test, so their limit cannot be reached through an endpoint.",
     imports: ["../src/infrastructure/stage.ts", "alchemy/Stage"],
   },
+  "cloud-mcp-request-body-read-is-bounded": {
+    file: "apps/hosted/cloud/test/request-body-limit.test.ts",
+    rule: "Cloud's MCP gateway reads a POST body up to its tool input limit and fails a larger one as too large.",
+    whyNoSurface:
+      "The refusal is proven through Cloud's /mcp by cloud-request-too-large; a response does not show where a read stopped.",
+    imports: ["../src/implementation/mcp-forward.ts", "@executor-js/utils/request-body"],
+  },
+  "cloud-large-body-read-ends-at-its-limit": {
+    file: "apps/hosted/cloud/test/request-body-limit.test.ts",
+    rule: "A Cloud reader for large bodies accepts a body one byte under or exactly at its limit and fails one byte over as too large, however the body is cut into chunks and whether or not it declares its length; a body that declares more than the limit is refused without being read.",
+    whyNoSurface:
+      "The network cuts a body into its own chunks, and a response does not show where a read stopped.",
+    imports: ["../src/implementation/request-body.ts"],
+  },
+  "cloud-slow-body-read-is-accepted-and-abandoned-with-its-caller": {
+    file: "apps/hosted/cloud/test/request-body-limit.test.ts",
+    rule: "A body that arrives slowly is read to its end like any other, and when its caller goes away the read ends and the body's source is cancelled.",
+    whyNoSurface:
+      "Whether an abandoned request's body source was cancelled is not visible to the caller that went away.",
+    imports: ["../src/implementation/request-body.ts"],
+  },
+  "cloud-membership-forward-body-read-is-bounded": {
+    file: "apps/hosted/cloud/test/request-body-limit.test.ts",
+    rule: "With a named-organisation list set, Cloud's forward decision for leaving an organisation or removing a member reads the request body up to its limit and fails a larger one as too large.",
+    whyNoSurface:
+      "lab starts Cloud with no named-organisation list, so the decision is not reached through an endpoint.",
+    imports: [
+      "../src/infrastructure/accounts-forward.ts",
+      "@executor-js/hosted-server/auth",
+      "@executor-js/mcp-auth",
+    ],
+  },
+  "cloud-membership-forward-refuses-an-oversized-body": {
+    file: "apps/hosted/cloud/test/request-body-limit.test.ts",
+    rule: "With a named-organisation list set, Cloud's forward answers 413 to a leave or remove-member body past its limit, and neither runs the handler it guards nor forwards to the twin.",
+    whyNoSurface:
+      "lab starts Cloud with no named-organisation list, so this refusal is not reached through an endpoint.",
+    imports: ["../src/infrastructure/organization-route.ts", "@executor-js/sdk/core"],
+  },
+  "app-address-events-refusal-body-read-is-bounded": {
+    file: "packages/apps-host/test/events-refusal.test.ts",
+    rule: "An app's own address refuses an MCP events request after reading its body up to a fixed limit, and answers a larger one 413 with the JSON-RPC refusal.",
+    whyNoSurface: "A response does not show where a read stopped.",
+    imports: ["../src/node/events-answer.ts"],
+  },
   "hosted-tool-call-log-writes-calls-together": {
     file: "apps/hosted/server/test/tool-call-log-batch.test.ts",
     rule: "The tool calls a request logs while one of its log writes is under way wait and go together in the next write, at most the insert's row limit per write; every call is written exactly once and in order, gets the ID the write returned for it or none, and a call logged after the writes finish starts a new one.",
@@ -2810,6 +3078,13 @@ export const invariants = {
     rule: "The destination check admits no spelling of a private, loopback, link-local, shared, benchmarking, multicast or reserved address (dotted, integer, hex, octal, short, IPv4-mapped, IPv4-compatible, NAT64, 6to4 or native IPv6) when loopback is disallowed, and nothing but loopback when only loopback is allowed.",
     whyNoSurface:
       "Endpoints that take a URL each check only the spellings their own flow produces, and under the test's egress guard an admitted private address fails the same way a refused one does; the rule over every spelling can only be stated over the check.",
+    imports: ["../src/url-policy.ts"],
+  },
+  "app-egress-reaches-only-listed-private-origins": {
+    file: "packages/utils/test/url-policy.test.ts",
+    rule: "While private addresses are closed to app code, a URL goes out on a network that reaches private addresses only when its whole origin (scheme, canonical host and port) is one of the origins a self-host operator lists; any spelling of a private, loopback, link-local or metadata address, a listed host under another scheme or port, and an origin a listed entry only starts with or extends are refused, and with no list nothing private is let out.",
+    whyNoSurface:
+      "A surface shows one destination at a time, and under the test's egress guard a private address that is let out fails the same way a refused one does; the rule over every spelling and every list can only be stated over the check.",
     imports: ["../src/url-policy.ts"],
   },
   "resolved-name-never-reaches-a-private-address": {
@@ -3391,6 +3666,20 @@ export const invariants = {
       "The listing is an input of the surface snapshot itself. The docs build writes those pages into content/ without tracking them, so a listing read from the disk alone would differ between a clean checkout and one that has built the docs, and no journey reads the snapshot.",
     imports: ["../src/implementation/surface/sites.ts"],
   },
+  "app-outbound-private-network-only-for-listed-origins": {
+    file: "packages/sdk/test/app-egress.test.ts",
+    rule: "With private addresses closed, an app's request goes out on the network that reaches private addresses only when its whole origin is one a self-host operator lists, and then with redirect: manual; a private address in any spelling, the metadata address, or a listed host under another scheme or port is refused with NetworkRefused (private_address) and sent nowhere; with Cloud's empty list nothing goes out on that network; any other name goes out only on the public-only network.",
+    whyNoSurface:
+      "Which network a request leaves on is invisible to app code when the destination answers, and under the test's egress guard a private address sent on either network fails the same way; the routing over every spelling and list can only be stated over the outbound.",
+    imports: ["../src/implementation/credential-handles.ts"],
+  },
+  "app-outbound-private-network-never-follows-redirects": {
+    file: "packages/sdk/test/app-egress.test.ts",
+    rule: "A redirect a listed private origin answers is returned to the app as it came, never followed on the network that reaches private addresses, and the app's next hop to an unlisted private address (another port or scheme, a name for the same address, an IPv4-mapped spelling, the metadata address or another private address) is refused with NetworkRefused (private_address) without being sent.",
+    whyNoSurface:
+      "A redirect followed inside the outbound and one refused there both fail under the test's egress guard; whether the private network itself followed it can only be seen at the outbound.",
+    imports: ["../src/implementation/credential-handles.ts"],
+  },
   "prepared-statements-send-what-hyperdrive-accepts": {
     file: "apps/hosted/cloud/test/prepared-statement-wire.test.ts",
     rule: "A Cloud database pool that prepares its statements names a statement only when its parameters hold at most 64 KB, sends a larger one unnamed, and never sends Close, even after a statement fails; with or without pipelined statement groups.",
@@ -3401,6 +3690,41 @@ export const invariants = {
       "../src/infrastructure/database.ts",
       "../testing/recording-postgres.ts",
     ],
+  },
+  "large-tables-vacuum-at-a-set-pace": {
+    file: "apps/hosted/cloud/test/vacuum-pace.test.ts",
+    rule: "Every Cloud deploy gives the large, busy tables a slower autovacuum (the tool call log and its accounts, the tool search index, scheduled runs and refresh tokens), leaves their overflow storage at the server's pace, and changes neither a table with an autovacuum setting of its own nor any other table.",
+    whyNoSurface:
+      "No answer changes. Only the database's disk load during a vacuum does, which a small local database does not show.",
+    imports: ["../src/implementation/vacuum-pace.ts", "../testing/scratch-postgres.ts"],
+  },
+  "setting-a-vacuum-pace-never-stops-a-vacuum": {
+    file: "apps/hosted/cloud/test/vacuum-pace.test.ts",
+    rule: "A deploy that finds one of those tables being vacuumed leaves the vacuum running, holds up no read or write, finishes without the pace, and the next deploy sets it.",
+    whyNoSurface:
+      "It takes an autovacuum running at the moment of a deploy, which no surface can arrange.",
+    imports: ["../src/implementation/vacuum-pace.ts", "../testing/scratch-postgres.ts"],
+  },
+  "app-address-status-is-saved-for-any-number-of-organizations": {
+    file: "apps/hosted/cloud/test/app-domain-records.test.ts",
+    rule: "Cloud saves the app address status of every organization in groups, and skips an organization that was removed in the meantime.",
+    whyNoSurface:
+      "A surface shows the status of one organization. The test saves the statuses of many in a real Postgres.",
+    imports: ["../src/implementation/app-domain-records.ts", "../testing/scratch-postgres.ts"],
+  },
+  "app-address-status-groups-are-saved-independently": {
+    file: "apps/hosted/cloud/test/app-domain-records.test.ts",
+    rule: "When one group of app address statuses is not saved, the groups before and after it are, the run reports it, and the next run saves the rest.",
+    whyNoSurface:
+      "No surface shows which statuses were saved together. The test reads them from a real Postgres.",
+    imports: ["../src/implementation/app-domain-records.ts", "../testing/scratch-postgres.ts"],
+  },
+  "app-address-runs-read-dns-once": {
+    file: "apps/hosted/cloud/test/app-domain-passes.test.ts",
+    rule: "A run of the app address job reads the zone's DNS records once for all of its groups, adds and removes only the addresses of organizations that changed, and leaves every other record alone.",
+    whyNoSurface:
+      "No surface shows how often the job reads the zone. The test runs it against a DNS service in memory.",
+    imports: ["../src/implementation/app-domain-stack.ts", "../testing/dns-zone.ts"],
   },
   "sessions-and-events-connect-under-one-name": {
     file: "apps/hosted/cloud/test/database-connection-name.test.ts",
@@ -4747,6 +5071,13 @@ export const invariants = {
       "A local stand-in has a different resource identifier. The protocol test supplies the real resource address through an in-memory HTTP client and compares the resulting sign-in URLs.",
     imports: ["../src/implementation/oauth-protocol.ts"],
   },
+  "service-sign-in-errors-replace-signed-tokens": {
+    file: "packages/sdk/test/oauth-service-errors.test.ts",
+    rule: "What a service says when it refuses a sign-in renewal keeps its words and replaces every signed token among them, however long the token is and wherever the length limit falls. Text that only resembles a signed token stays as written.",
+    whyNoSurface:
+      "Only a stand-in service can repeat tokens of each length at each position. The protocol test supplies those answers through an in-memory HTTP client.",
+    imports: ["../src/contracts/oauth.ts", "../src/implementation/oauth-protocol.ts"],
+  },
   "google-sign-in-one-lookup": {
     file: "packages/sdk/test/oauth-google-discovery.test.ts",
     rule: "Finding out how to sign in with Google asks accounts.google.com only for its authorization server metadata, and gives the settings that the protected resource lookups before it gave too. Every other address, including one with a path on that host, still gets the full lookup.",
@@ -5117,6 +5448,20 @@ export const invariants = {
       "It takes access that outlasts an expired sign-in, which no surface can bring about. The test moves the stored times and asks the host's own check of the access.",
     imports: ["../../server/testing/sign-in-end.ts", "../testing/database-host.ts"],
   },
+  "self-host-sign-in-cookies-belong-to-one-host": {
+    file: "apps/hosted/self-host/test/sign-in-cookies.test.ts",
+    rule: "On a self-host served over HTTPS, every cookie that signs a person in is host-only: its name starts with __Host-, it is Secure, its path is / and it names no domain. Over HTTP the cookies keep their plain names.",
+    whyNoSurface:
+      "A browser keeps cookie names and attributes to itself, and a page looks the same with either name.",
+    imports: ["../testing/database-host.ts"],
+  },
+  "self-host-sign-in-cookies-read-by-exact-name": {
+    file: "apps/hosted/self-host/test/sign-in-cookies.test.ts",
+    rule: "The self-host dashboard takes a sign-in only from a cookie with exactly the name it set. A cookie whose name differs in any character, including white space, counts as absent.",
+    whyNoSurface:
+      "Browsers send Executor's own cookies as Executor set them, so a signed-in page looks the same either way.",
+    imports: ["../testing/database-host.ts"],
+  },
   "cloud-access-outlasts-an-expired-sign-in": {
     file: "apps/hosted/cloud/test/sign-in-end.test.ts",
     rule: "With Cloud's own sign-in settings: access that a client can renew works until it expires, although the browser sign-in that approved it expired first. Access that cannot be renewed ends with the sign-in. The client then renews without a sign-in.",
@@ -5151,6 +5496,20 @@ export const invariants = {
       "Only a server killed in the middle of a vacuum shows the difference; the test opens a copy of storage taken when it confirms.",
     imports: ["../testing/upkept-database.ts"],
   },
+  "self-host-keeps-data-it-cannot-convert": {
+    file: "apps/hosted/self-host/test/older-data.test.ts",
+    rule: "Self-host does not start on data that only an older version can convert, says which version to run once, and leaves the data as it was.",
+    whyNoSurface:
+      "The test compares every row and column before and after a start that is refused, over data of versions no suite installs.",
+    imports: ["../testing/older-data.ts"],
+  },
+  "self-host-starts-with-converted-data": {
+    file: "apps/hosted/self-host/test/older-data.test.ts",
+    rule: "Self-host starts on older data when nothing in it is left for an older version to convert.",
+    whyNoSurface:
+      "The test starts on data left by versions no suite installs, some of it from conversions that never finished.",
+    imports: ["../testing/older-data.ts"],
+  },
   "self-host-upkeep-survives-a-crash": {
     file: "apps/hosted/self-host/test/database-upkeep.test.ts",
     rule: "When self-host ends after a large write to storage in the middle of its database upkeep, it starts again with every row and sound indexes.",
@@ -5169,6 +5528,23 @@ export const invariants = {
     rule: "Removing a person ends every membership they hold in the organization.",
     whyNoSurface: "The test prepares stored rows that a surface cannot create.",
     imports: ["../testing/database-host.ts"],
+  },
+  "app-page-cookies-read-by-exact-name": {
+    file: "apps/hosted/server/test/app-page-cookies.test.ts",
+    rule: "An app page takes its sign-in cookies only from a cookie with exactly their name, sent once. A cookie whose name differs in any character, including white space, counts as absent.",
+    whyNoSurface:
+      "Browsers send Executor's own cookies as Executor set them, so a signed-in page looks the same either way.",
+    imports: [
+      "@executor-js/sdk/core",
+      "apps/ui/contracts",
+      "../src/contracts/app-ui.ts",
+      "../src/contracts/executor.ts",
+      "../src/contracts/groups.ts",
+      "../src/contracts/organization.ts",
+      "../src/implementation/app-addresses.ts",
+      "../src/implementation/app-ui.ts",
+      "effect/http",
+    ],
   },
   "hosted-app-browser-origins": {
     file: "apps/hosted/server/test/app-browser-session.test.ts",
@@ -5714,6 +6090,32 @@ export const invariants = {
     whyNoSurface:
       "A vacuum shows on a surface only as a short wait; the test reads from the database which tables were vacuumed.",
     imports: ["@effect/platform-node", "../src/implementation/storage.ts"],
+  },
+  "local-keeps-data-it-cannot-convert": {
+    file: "apps/local/server/test/older-data.test.ts",
+    rule: "Local does not start on data that only an older version can convert, says which version to run once, and leaves the data as it was.",
+    whyNoSurface:
+      "The test compares every row before and after a start that is refused, over data of versions no suite installs.",
+    imports: ["@effect/platform-node", "../testing/older-data.ts"],
+  },
+  "local-says-why-older-data-is-refused": {
+    file: "apps/local/server/test/older-data.test.ts",
+    rule: "A background server that refuses older data tells the client that started it so, with a reason of its own.",
+    whyNoSurface:
+      "The desktop reads the reason from the server it starts; no suite starts one on data of versions it does not install.",
+    imports: ["@effect/platform-node", "../testing/older-data.ts"],
+  },
+  "local-starts-with-converted-data": {
+    file: "apps/local/server/test/older-data.test.ts",
+    rule: "Local starts on older data when nothing in it is left for an older version to convert.",
+    whyNoSurface: "The test starts on data left by versions no suite installs.",
+    imports: ["@effect/platform-node", "../testing/older-data.ts"],
+  },
+  "desktop-offers-no-reset-for-older-data": {
+    file: "apps/local/desktop/test/older-data-page.test.ts",
+    rule: "When an older version has to convert Local's data first, the desktop says the data is unchanged, links the guide and does not offer to reset the data.",
+    whyNoSurface: "The desktop shows this page only for data of versions no suite installs.",
+    imports: ["../src/implementation/recovery.ts"],
   },
   "local-database-vacuum-passes-a-damaged-table": {
     file: "apps/local/server/test/database-upkeep.test.ts",
@@ -6336,6 +6738,19 @@ export const invariants = {
     whyNoSurface:
       "It takes an app unshared between two reads of one search, which no surface can time. The test unshares it as the shared access read answers.",
     imports: ["../testing/execute-search.ts"],
+  },
+  "ended-plan-sends-no-seats": {
+    file: "apps/hosted/cloud/test/organization-seats.test.ts",
+    rule: "An organization whose plan ended has no seats to send, so the daily seat check passes over it. That is noted once, on the first check after the plan ended. When the organization takes a plan again, the next check sends its seats, even if its members did not change in between.",
+    whyNoSurface:
+      "A plan ends at the billing service, and only the daily check shows which counts it sent there.",
+    imports: ["../testing/organization-seats.ts"],
+  },
+  "seat-check-reports-each-organization": {
+    file: "apps/hosted/cloud/test/organization-seats.test.ts",
+    rule: "When billing cannot answer for some organizations, the daily seat check still sends the seats of the others, names those it could not check once, and reports a partial run. It reports a failed run only when no organization could be checked.",
+    whyNoSurface: "The daily check runs on a timer and its outcome is only recorded in telemetry.",
+    imports: ["../testing/organization-seats.ts"],
   },
 } as const satisfies Readonly<Record<string, Invariant>>;
 

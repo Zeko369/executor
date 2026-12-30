@@ -18,6 +18,7 @@ import {
   type Executor,
   type ToolInvocationOptions,
   type ToolListOptions,
+  withListingUse,
 } from "@executor-js/sdk/core";
 import { ApprovalResponse, approvalElicitation } from "apps/contracts";
 import {
@@ -36,6 +37,7 @@ import {
   loggedToolResume,
   recordCallDetails,
 } from "./tool-call-log.ts";
+import { toolPageResponse } from "./tool-page-response.ts";
 import { HostedExecutor } from "../contracts/executor.ts";
 import { CurrentUserId, Forbidden } from "../contracts/auth.ts";
 import { CurrentPolicy } from "../contracts/authorization.ts";
@@ -234,7 +236,13 @@ const reviewedTool = (app: AppId, requestId: ApprovalRequestId) =>
 
 export const hostedToolHandlers = HttpApiBuilder.group(HostedApi, "tools", (handlers) =>
   handlers
-    .handle("list", ({ params, query }) => listTools({ app: params.app, ...query }))
+    .handle("list", ({ params, query }) =>
+      withListingUse((room) =>
+        listTools({ app: params.app, ...query }, { room }).pipe(
+          Effect.flatMap((page) => toolPageResponse(page, room)),
+        ),
+      ),
+    )
     .handle("index", ({ params, query }) => indexTools({ app: params.app, ...query }))
     .handle("get", ({ params, query }) => getTool({ app: params.app, tool: params.tool, ...query }))
     .handle("call", ({ params, payload }) =>
