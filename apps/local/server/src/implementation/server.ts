@@ -1,13 +1,14 @@
 import { requestBodyLimits, withRequestBodyLimit } from "@executor-js/utils/request-body";
 import { appsHostPlane, newFormatDeclared } from "@executor-js/apps-host/portable";
+import { withSourceWarnings } from "@executor-js/app-management";
 import { localSourceFormatter } from "@executor-js/app-management/source-format";
 import { mcpWhoamiPath } from "@executor-js/mcp-auth";
 import {
   publishedSkillRoutes,
   readExecutorSkills,
   readNewFormatReference,
-  annotateSkillRead,
 } from "@executor-js/app-templates/executor";
+import { withShownReads } from "./shown-reads.ts";
 import { localAppBrowserHandlers } from "./app-browser.ts";
 import { accountChoiceRejections } from "./account-choice.ts";
 import { startupPhase } from "./startup-diagnostics.ts";
@@ -60,11 +61,13 @@ import {
   appsPlatformOn,
   appsHostHolds,
   refusingNewFormat,
+  AppId,
 } from "@executor-js/sdk/core";
 import { filesystemBlobStore, workerdApps } from "@executor-js/sdk/node";
 import { markdownRefusals } from "@executor-js/sdk/markdown";
 import { catalogFeedSetting } from "@executor-js/catalog";
 import {
+  Clock,
   Config,
   Effect,
   FileSystem,
@@ -85,10 +88,16 @@ import { HttpApiBuilder } from "effect/http-api";
 import type { LocalServerOptions } from "../contracts/server.ts";
 import type { ServerConfig } from "../contracts/config.ts";
 import { StartupFailed } from "../contracts/startup.ts";
+import { nameStoppedHelper } from "./stopped-helper.ts";
 import { openStorage } from "./storage.ts";
 import { installExecutorApp } from "./executor-app.ts";
 import { shippedFramework } from "./shipped-framework.ts";
 import { localSkills } from "./app-browser.ts";
+import { commandApprovals } from "./command-approvals.ts";
+import { localCommandRoutes } from "./local-command-routes.ts";
+import { loginPath } from "./login-path.ts";
+import { localCommands } from "./local-commands.ts";
+import { serviceVersion } from "./service-files.ts";
 import { localMcp } from "./mcp.ts";
 import { dashboard } from "./dashboard.ts";
 import {
@@ -104,6 +113,9 @@ import { LocalWebhookSetupApi } from "../contracts/webhook-setup.ts";
 import { localWebhookSetupHandlers } from "./webhook-setup.ts";
 import { DesktopReturnApi } from "../contracts/desktop-return.ts";
 import { makeDesktopReturns } from "./desktop-return.ts";
+import { onePasswordSource } from "../contracts/one-password.ts";
+import { openOnePassword } from "./one-password.ts";
+import { onePasswordHandlers } from "./one-password-handlers.ts";
 import { accountConnectHandlers, connectForApp } from "./account-connections.ts";
 import { localOwner } from "./owners.ts";
 import { appUi } from "./app-ui.ts";
@@ -154,11 +166,6 @@ import {
   localRecordsAccess,
 } from "@executor-js/apps-host";
 
-const annotatedSkillReads = (skills: Executor["skills"]): Executor["skills"] => ({
-  ...skills,
-  read: (input) => skills.read(input).pipe(Effect.tap(annotateSkillRead)),
-});
-
 const installationIdentity = (directory: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -196,7 +203,7 @@ export const localApi = (
       const directory = path.resolve(config.directory);
       const authWork =
         existingAuth === undefined
-          ? makeLocalAuth(crypto, config.directory)
+          ? makeLocalAuth(crypto, config.directory, config.encryptionKey)
           : Effect.isEffect(existingAuth)
             ? existingAuth
             : Effect.succeed(existingAuth);
@@ -240,6 +247,28 @@ export const localApi = (
       const server = yield* Scope.Scope;
       const evaluation = yield* declarationConfig;
       const grants = yield* Deferred.make<LocalMcpOAuth>();
+      const approvals = yield* commandApprovals({
+        directory,
+        platform: process.platform,
+        encryptionKey: config.encryptionKey,
+      });
+      const remembered = makeDeclarationCache(evaluation.limits);
+      const clock = yield* Clock.Clock;
+      const commandPath = loginPath(process.platform, process.env);
+      const commands = yield* localCommands({
+        notYet: (app) => remembered.changed(app, clock.currentTimeMillisUnsafe()),
+        exists: (app) =>
+          Deferred.await(ready).pipe(
+            Effect.flatMap((executor) => executor.apps.get({ app: AppId.make(app) })),
+            Effect.as(true),
+            Effect.catchTag("AppNotFound", () => Effect.as(approvals.forget(app), false)),
+            Effect.runPromise,
+          ),
+        gate: ({ app, command, secrets }) =>
+          Effect.runPromise(approvals.check(app, command, secrets)),
+        path: commandPath,
+        version: yield* serviceVersion,
+      });
       const booted = yield* Effect.all(
         {
           runtime: workerdApps({
@@ -247,6 +276,7 @@ export const localApi = (
             blobs,
             executor: Deferred.await(ready),
             allowPrivateAppFetch: true,
+            localCommands: commands.handler,
             encryptionKey: config.encryptionKey,
             ...Option.match(framework, {
               onNone: () => ({}),
@@ -256,7 +286,10 @@ export const localApi = (
               onNone: () => ({}),
               onSome: (registry) => ({ npmRegistry: registry }),
             }),
-          }).pipe(startupPhase("runtime")),
+          }).pipe(
+            nameStoppedHelper(path.resolve(directory, "diagnostics", "executor-local.jsonl")),
+            startupPhase("runtime"),
+          ),
           oauth: makeLocalMcpOAuth(config, auth, crypto),
           analytics: localAnalytics({
             directory,
@@ -274,14 +307,17 @@ export const localApi = (
       const { runtime, workflows, declarations } = booted.runtime;
       const oauth = booted.oauth;
       const analytics = booted.analytics;
+      const onePassword = yield* openOnePassword(directory, config.encryptionKey);
       const executor = yield* createExecutor({
         database: storage,
+        credentialSources: { [onePasswordSource]: onePassword.source },
         secret: config.encryptionKey,
         origin: config.webhookOrigin ?? config.browserOrigin ?? `http://localhost:${config.port}`,
         git: repositories,
         markdown: markdownRefusals,
         hooks: {
           ...localResourceLifecycle(Deferred.await(ready), sql),
+          appRemoving: (app) => Effect.sync(() => commands.removed(app)),
           ...(localAccounts === undefined ? {} : { newFormatAccounts: localAccounts.links }),
         },
         blobs,
@@ -289,7 +325,7 @@ export const localApi = (
         workflows,
         registry,
         cache: {
-          memory: makeDeclarationCache(evaluation.limits),
+          memory: remembered,
           durable: declarations,
           toolListings: evaluation.toolListings,
         },
@@ -320,6 +356,7 @@ export const localApi = (
                 config,
                 localAccounts,
                 repositories.blob,
+                commandPath,
               )(built),
         ),
       );
@@ -408,8 +445,15 @@ export const localApi = (
         appsPlatform,
         agentToolCallLog,
       );
+      const newFormat = appsPlatform
+        ? appsHostDashboard(executor, { caller: Effect.succeed(localOperator) })
+        : undefined;
+      const shown = (seen: Executor) =>
+        newFormat === undefined ? seen : viewAsExecutor(newFormat.view(seen));
+      const handlersOf = (seen: Executor) => executorHandlers(withShownReads(seen, shown(seen)));
       const api = observed("api");
       const linked = linkedOperation(sql, api);
+      const commandRoutes = localCommandRoutes(api, config, approvals, commands.answered);
       const programmatic = Layer.mergeAll(
         HttpRouter.add(
           "GET",
@@ -418,7 +462,7 @@ export const localApi = (
         ),
         HttpApiBuilder.layer(LocalExecutorApi).pipe(
           Layer.provide(
-            executorHandlers({
+            handlersOf({
               ...api,
               tools: {
                 ...api.tools,
@@ -434,7 +478,7 @@ export const localApi = (
                     .resume(input.requestId, api.tools.resume(input, options))
                     .pipe(Effect.flatMap(({ exit }) => exit)),
               },
-              skills: annotatedSkillReads(localSkills(sql, api)),
+              skills: localSkills(sql, api),
               appData: {
                 ...api.appData,
                 query: linked(api.appData.query),
@@ -458,9 +502,9 @@ export const localApi = (
                 create: (input) => api.apps.create({ ...input, owner: localOwner }),
                 copy: (input) => api.apps.copy({ ...input, owner: localOwner }),
                 deploy: (input) =>
-                  api.apps.deploy(
-                    input.app === undefined ? { ...input, owner: localOwner } : input,
-                  ),
+                  input.app === undefined
+                    ? api.apps.deploy({ ...input, owner: localOwner })
+                    : withSourceWarnings(api.apps, input, api.apps.deploy(input)),
               },
               oauthClients: {
                 ...api.oauthClients,
@@ -480,6 +524,7 @@ export const localApi = (
           ),
           Layer.provide(accountChoiceRejections),
         ),
+        commandRoutes.adding,
         HttpApiBuilder.layer(LocalFeedbackApi).pipe(
           Layer.provide(
             HttpApiBuilder.group(LocalFeedbackApi, "feedback", (handlers) =>
@@ -572,11 +617,6 @@ export const localApi = (
         HttpRouter.add("GET", "/mcp/*", notFound),
         HttpRouter.add("GET", "*", ui.page),
       ).pipe(Layer.provide(appOriginAccess.layer), Layer.provide(privateResponses.layer));
-      const newFormat = appsPlatform
-        ? appsHostDashboard(executor, { caller: Effect.succeed(localOperator) })
-        : undefined;
-      const shown = (seen: Executor) =>
-        newFormat === undefined ? seen : viewAsExecutor(newFormat.view(seen));
       const dashboardApi = dashboard(
         shown(observed("dashboard")),
         sql,
@@ -590,6 +630,7 @@ export const localApi = (
           managedAccount: managed.account,
           wakeWebhookSources,
           toolCallLog,
+          onePassword,
           ...(newFormat === undefined
             ? {}
             : { appsHost: { facts: newFormat.facts, setup: newFormat.setup } }),
@@ -614,6 +655,7 @@ export const localApi = (
           Layer.provide(localWebhookSetupHandlers(executor, config, auth, wakeWebhookSources)),
         ),
         HttpApiBuilder.layer(DesktopReturnApi).pipe(Layer.provide(desktopReturns.handlers)),
+        commandRoutes.questions,
         HttpRouter.add("*", "/api/webhooks/:appId/:subscriptionId", webhookCallback(executor)),
         HttpRouter.add("POST", `${EVENT_RELAY_PATH}/:subscriptionId`, eventRelayCallback(executor)),
         authoring,
@@ -669,7 +711,16 @@ export const localApi = (
           localMcpApproval(mcp.approvals, auth, config, sql, executor, oauth),
         ),
         HttpApiBuilder.layer(AccountConnectApi).pipe(
-          Layer.provide(accountConnectHandlers(observed("dashboard"), config, crypto, managed)),
+          Layer.provide(
+            accountConnectHandlers(
+              observed("dashboard"),
+              config,
+              crypto,
+              managed,
+              auth,
+              onePassword,
+            ),
+          ),
           Layer.provide(privateResponses.layer),
         ),
         appsHostPages(executor, localPagesAccess(config, auth)),
@@ -678,6 +729,7 @@ export const localApi = (
           Layer.provide(localScheduleHandlers(shown(executor), sql, config, auth)),
           Layer.provide(localAppBrowserHandlers(shown(executor), sql)),
           Layer.provide(localMcpConnectionHandlers(executor, sql, oauth)),
+          Layer.provide(onePasswordHandlers(onePassword, config, auth)),
           Layer.provide(
             localToolCallHandlers(localToolCallReads(sql, executor, oauthAgentIcons(oauth))),
           ),

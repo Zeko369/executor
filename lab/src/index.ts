@@ -28,8 +28,21 @@ export {
   freshConnectionHttpClient,
 } from "./implementation/fresh-connections.ts";
 export * from "./contracts/journey.ts";
+export { standInOp, standInOpState, type StandInOp } from "./implementation/one-password.ts";
 export { launchBrowser, openBrowser } from "./implementation/browser.ts";
-export { checkoutCli, lockedSignInStore, openCli } from "./implementation/cli.ts";
+export {
+  checkoutCli,
+  launcherVersions,
+  lockedSignInStore,
+  npmRelease,
+  pnpmInstall,
+  openCli,
+  scriptInstall,
+  stoppedHelper,
+  unansweredKeyStore,
+  unansweredService,
+  unfinishedData,
+} from "./implementation/cli.ts";
 export { freePort, serviceHandle } from "./implementation/service.ts";
 export {
   fixedAnswer,
@@ -47,6 +60,8 @@ export { CloudStartFailed, cloudDefaults, cloudStandIns } from "./contracts/clou
 export type { CloudInstance, CloudOptions, CloudStandInName } from "./contracts/cloud.ts";
 export { cloudTemplateName, createCloudTemplate, startCloud } from "./implementation/cloud.ts";
 export { hostedHost, signInCloudByEmail, type HostedSession } from "./implementation/hosted.ts";
+export { textsHolding } from "./implementation/recording.ts";
+export { scheduledRunsEnded } from "./implementation/scheduled-runs.ts";
 export { callsRecorded, type RecordedApp } from "./implementation/tool-calls-recorded.ts";
 export {
   actAtStandIn,
@@ -84,6 +99,8 @@ export {
   hostedSignIns,
   hostedAppTestHost,
   hostedTestHost,
+  movingSelfHost,
+  selfHostWithExecutor1Volume,
   type HostedSignIns,
 } from "./implementation/hosted-test-host.ts";
 export { newClientAddress, type ClientAddress } from "./implementation/hosted.ts";
@@ -92,6 +109,7 @@ export {
   registerSelfHostInvitee,
   signInCloudInvitee,
   signInSelfHost,
+  signInSelfHostAgain,
   type HostedInvitee,
 } from "./implementation/hosted.ts";
 export {
@@ -100,6 +118,13 @@ export {
   type HttpRecorder,
   redactedFields,
 } from "./implementation/http-recorder.ts";
+export { OlderDataFacts } from "./contracts/older-data.ts";
+export {
+  olderDataArchive,
+  olderDataFacts,
+  OlderDataUnreadable,
+  unpackOlderData,
+} from "./implementation/older-data.ts";
 export { redactCodes } from "./implementation/cli.ts";
 export { currentSession } from "./implementation/session.ts";
 export {
@@ -138,5 +163,18 @@ export {
   startCatalogFeed,
 } from "./implementation/catalog-feed.ts";
 export { openApi, apiEvidenceFiles } from "./implementation/api.ts";
-export { processProbe, stdioApp } from "./implementation/stdio-app.ts";
+export {
+  commandServer,
+  commandWithTrace,
+  reviewCommandsIn,
+  rewriteCommandAnswers,
+} from "./implementation/local-commands.ts";
+export {
+  commandApp,
+  processProbe,
+  shellWithProgram,
+  startDuringLookup,
+  stdioApp,
+  withVariables,
+} from "./implementation/stdio-app.ts";
 export { isolateFetch } from "./implementation/isolate-fetch.ts";

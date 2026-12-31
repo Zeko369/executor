@@ -42,6 +42,7 @@ import {
 import { StoredApp, StoredListedApp } from "../contracts/storage.ts";
 import { appWriteFailure, createApp, lockApp, storedApp, storedVersion } from "./stored-apps.ts";
 import { query, transaction, type Query } from "./database.ts";
+import { unfinishedRunStatuses } from "./schedules.ts";
 import { removeToolSearch } from "./tool-search-store.ts";
 import { identifyProvider } from "./provider.ts";
 import { setupHelp, setupHelpProblems } from "./help-text.ts";
@@ -57,6 +58,7 @@ import type { Registry } from "../contracts/registry.ts";
 import { resolvePublication } from "./registry.ts";
 
 import { BlobStoreError, type BlobStorage } from "../contracts/blobs.ts";
+import { admitSourceFiles } from "./source-room.ts";
 import { readVersionSource, writeVersionSource } from "./version-source.ts";
 import { readInitialSource, writeInitialSource } from "./initial-source.ts";
 import {
@@ -71,15 +73,13 @@ import {
 type DeployInput = NonNullable<Parameters<Executor["apps"]["deploy"]>[0]>;
 
 export const versionBuildFailed = (owner: OwnerId, name: string, error: RuntimeBuildFailed) => {
-  const { stage, dependency, location } = error;
-  const hint =
-    dependency === undefined ? undefined : `Add ${dependency} to package.json dependencies.`;
+  const { stage, location } = error;
   const detail =
     error.declaration !== undefined
       ? error.declaration.message
       : error.message.length > 0
         ? error.message
-        : hint;
+        : undefined;
   const where =
     location === undefined || detail?.includes(location.file) === true
       ? ""
@@ -87,7 +87,7 @@ export const versionBuildFailed = (owner: OwnerId, name: string, error: RuntimeB
   return new VersionBuildFailed({
     owner,
     name,
-    reason: hint ?? error.declaration?.message ?? "App build failed",
+    reason: (stage === "dependencies" ? detail : error.declaration?.message) ?? "App build failed",
     stage,
     ...(location === undefined ? {} : { location }),
     message: `App build failed at the ${stage} stage${where}${detail === undefined ? "." : `: ${detail}`}`,
@@ -237,6 +237,9 @@ export const makeApps = (
           stage: "source",
           message: `App build failed: ${message}`,
         });
+      yield* admitSourceFiles(files).pipe(
+        Effect.mapError(() => new StorageError({ sourceBusy: true })),
+      );
       const split = splitSource(files);
       const codeFiles = yield* Schema.decodeUnknownEffect(CodeFiles)(split.code).pipe(
         Effect.mapError(() => invalidSource("the source files are invalid.")),
@@ -354,10 +357,12 @@ export const makeApps = (
     reserved?: AppId,
     replacing?: {
       readonly guard: (
-        app: { readonly id: AppId; readonly activeVersion: VersionId | null },
+        app: Pick<App, "id" | "activeVersion" | "copiedFrom">,
         activates: boolean,
       ) => Effect.Effect<void, E>;
       readonly unanswered: (name: string) => U;
+      readonly version?: VersionId | undefined;
+      readonly accept?: ((requirements: AppRequirements) => Effect.Effect<void, E>) | undefined;
     },
     beforeWrite?: (app: AppBeforeWrite, files: SourceFiles) => Effect.Effect<void, E>,
   ) =>
@@ -418,6 +423,7 @@ export const makeApps = (
             ? undefined
             : { unanswered: () => replacing.unanswered(deployName) },
         );
+      if (replacing?.accept !== undefined) yield* replacing.accept(requirements);
       const appId = before?.id ?? reserved ?? AppId.make(`app_${yield* crypto.random.uuidV4()}`);
       const droppedMigrations = (target: Query, app: AppCodeId) =>
         requirements.sql === true
@@ -485,7 +491,7 @@ export const makeApps = (
         );
 
       const version = {
-        id: VersionId.make(`dpl_${yield* crypto.random.uuidV4()}`),
+        id: replacing?.version ?? VersionId.make(`dpl_${yield* crypto.random.uuidV4()}`),
         code,
         owner: input.owner,
         sourceCommit: input.commit ?? null,
@@ -629,9 +635,13 @@ export const makeApps = (
           );
           if (run !== null) return yield* new AppWorkflowsActive({ app: app.id });
           if (lifecycle) yield* lifecycle.appRemoving(app.id);
-          yield* query(() =>
-            tx.deleteMany("workflowRuns", { where: (b) => b("app", "=", app.id) }),
-          );
+          const leavesRows = lifecycle?.appLeavingRows;
+          if (leavesRows !== undefined)
+            yield* leavesRows({ id: AppId.make(app.id), owner: OwnerId.make(app.owner) });
+          else
+            yield* query(() =>
+              tx.deleteMany("workflowRuns", { where: (b) => b("app", "=", app.id) }),
+            );
 
           yield* query(() => tx.deleteMany("webhooks", { where: (b) => b("app", "=", app.id) }));
           const subscriptions = yield* query(() =>
@@ -657,7 +667,13 @@ export const makeApps = (
           }
           yield* query(() => tx.deleteMany("events", { where: (b) => b("app", "=", app.id) }));
           yield* query(() =>
-            tx.deleteMany("scheduledRuns", { where: (b) => b("app", "=", app.id) }),
+            tx.deleteMany("scheduledRuns", {
+              where: (b) =>
+                b.and(
+                  b("app", "=", app.id),
+                  leavesRows === undefined ? true : b("status", "in", [...unfinishedRunStatuses]),
+                ),
+            }),
           );
           yield* query(() => tx.deleteMany("schedules", { where: (b) => b("app", "=", app.id) }));
           yield* query(() =>
@@ -666,7 +682,7 @@ export const makeApps = (
           yield* query(() =>
             tx.deleteMany("accountChecks", { where: (b) => b("app", "=", app.id) }),
           );
-          yield* removeToolSearch(tx, [app.id]);
+          if (leavesRows === undefined) yield* removeToolSearch(tx, [app.id]);
           yield* query(() => tx.deleteMany("apps", { where: (b) => b("id", "=", app.id) }));
         }
         return { app: input.app, code: app === null ? null : AppCodeId.make(app.code) };
@@ -753,8 +769,12 @@ export const makeApps = (
   return {
     ...authoring,
     deploy: (input: DeployInput) => deploy(input),
-    deployReplacing: (input: Parameters<Executor["apps"]["deployReplacing"]>[0]) =>
-      deploy(
+    deployReplacing: <E = never>(
+      input: Parameters<Executor["apps"]["deployReplacing"]>[0],
+      accept?: (requirements: AppRequirements) => Effect.Effect<void, E>,
+      beforeWrite?: (app: Pick<App, "id" | "copiedFrom">) => Effect.Effect<void, E>,
+    ) =>
+      deploy<AppVersionChanged | E, BuildUnanswered>(
         { owner: input.owner, app: input.app, files: input.files },
         null,
         undefined,
@@ -762,7 +782,7 @@ export const makeApps = (
         {
           guard: (app, activates) =>
             app.activeVersion === input.expectedVersion && activates
-              ? Effect.void
+              ? (beforeWrite?.(app) ?? Effect.void)
               : Effect.fail(
                   new AppVersionChanged({
                     app: app.id,
@@ -771,6 +791,8 @@ export const makeApps = (
                   }),
                 ),
           unanswered: (name) => new BuildUnanswered({ owner: input.owner, name }),
+          version: input.version,
+          accept,
         },
       ).pipe(Effect.withSpan("sdk.apps.deploy_replacing")),
     build: (input: Parameters<Executor["apps"]["build"]>[0]) =>
@@ -838,6 +860,19 @@ export const makeApps = (
           return yield* project(tx, renamed);
         }),
       ).pipe(Effect.withSpan("sdk.apps.rename")),
+    allowUpdates: (input: Parameters<Executor["apps"]["allowUpdates"]>[0]) =>
+      transaction(db, (tx) =>
+        Effect.gen(function* () {
+          const app = yield* lockApp(tx, input);
+          if (app.copiedFrom === null) return yield* project(tx, app);
+          const { updates: _updates, ...origin } = app.copiedFrom;
+          const copiedFrom = input.allowed ? origin : { ...origin, updates: false as const };
+          yield* query(() =>
+            tx.updateMany("apps", { where: (b) => b("id", "=", app.id), set: { copiedFrom } }),
+          );
+          return yield* project(tx, { ...app, copiedFrom });
+        }),
+      ).pipe(Effect.withSpan("sdk.apps.allow_updates")),
     remove: (input: Parameters<Executor["apps"]["remove"]>[0]) => remove(input),
     removeChecked: <E>(
       input: Parameters<Executor["apps"]["remove"]>[0],
@@ -938,7 +973,6 @@ export const makeApps = (
         Effect.flatMap((version) =>
           readVersionSource(blobs, version.id).pipe(
             Effect.map((files) => Version.make({ ...version, files })),
-            Effect.mapError(() => new StorageError()),
           ),
         ),
         Effect.withSpan("sdk.apps.source"),

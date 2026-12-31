@@ -175,11 +175,13 @@ export const AppName = Schema.String.check(
   Schema.isPattern(oneVisibleLine),
 );
 
-/** Informational origin captured when a copy is made. It never grants access or drives updates. */
+/** Where a copy came from, captured when it is made. It never grants access. */
 export const AppCopyOrigin = Schema.Struct({
   reference: Schema.NonEmptyString,
   name: Schema.NonEmptyString,
   commit: Schema.NullOr(SourceCommit),
+  /** `false` when someone chose to keep the app on its version. Absent, the host decides. */
+  updates: Schema.optionalKey(Schema.Literal(false)),
 });
 export type AppCopyOrigin = typeof AppCopyOrigin.Type;
 /** A host-resolved snapshot. Hosts authorize its origin before invoking the SDK. */
@@ -1008,6 +1010,9 @@ export const AppsGroup = HttpApiGroup.make("apps")
     HttpApiEndpoint.post("deploy", "/v1/apps/deploy", {
       payload: AppInputs.deploy,
       success: Schema.Struct({
+        warnings: Schema.optionalKey(
+          Schema.Array(Schema.Struct({ code: Schema.String, message: Schema.String })),
+        ),
         app: DeployedApp,
         version: VersionMetadata,
         /** For an app built with apps 2 or later: its own address, and whether it answers yet. */
@@ -1021,9 +1026,6 @@ export const AppsGroup = HttpApiGroup.make("apps")
         ),
         /** For an app built with apps 2 or later: the settings it declares, never a value. */
         settings: Schema.optionalKey(DeploySettings),
-        warnings: Schema.optionalKey(
-          Schema.Array(Schema.Struct({ code: Schema.String, message: Schema.String })),
-        ),
         /** For an app built with apps 2 or later: how many hooks run when an account is linked or unlinked. */
         accountHooks: Schema.optionalKey(
           Schema.Struct({ onLink: Schema.Number, onUnlink: Schema.Number }),

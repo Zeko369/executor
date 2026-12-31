@@ -23,6 +23,7 @@ import {
 } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import { OAuthCallbackPath } from "@executor-js/local-server/contracts";
+import { windowsRuntimePage } from "@executor-js/local-server/auth";
 import { desktopReturnHeader } from "../../server/src/contracts/desktop-return.ts";
 import { ServiceFailed } from "../../server/src/contracts/service.ts";
 import { DesktopFailed, externalUrl, type DesktopRecovery } from "./contracts/desktop.ts";
@@ -34,13 +35,14 @@ import {
   desktopUpdateScript,
 } from "../../web/src/contracts/desktop-update.ts";
 import { makeOpenBrowserAction } from "./implementation/browser.ts";
-import { startupUrl } from "./implementation/startup.ts";
+import { startupUrl, waitingUrl } from "./implementation/startup.ts";
+import { askAboutCommand } from "./implementation/command-window.ts";
 import { makeConnection, type Connection } from "./implementation/connection.ts";
 import { holdsData } from "./implementation/data-directory.ts";
 import { developmentRuntime, packagedRuntime } from "./implementation/runtime.ts";
 import {
   isRecoveryLink,
-  needsOlderVersion,
+  needsAnotherVersion,
   recoveryAction,
   olderDataGuide,
   recoveryActions,
@@ -150,7 +152,7 @@ interface EarlyPage {
 }
 
 type View =
-  | { readonly kind: "starting" }
+  | { readonly kind: "starting"; readonly waiting?: string }
   | {
       readonly kind: "ready";
       readonly origin: string;
@@ -345,7 +347,7 @@ const desktop = Effect.gen(function* () {
         const viewUrl = () => {
           switch (view.kind) {
             case "starting":
-              return startupUrl;
+              return view.waiting === undefined ? startupUrl : waitingUrl(view.waiting);
             case "recovery":
               return recoveryUrl(view.recovery);
             case "ready": {
@@ -357,7 +359,7 @@ const desktop = Effect.gen(function* () {
         };
         let loads = 0;
         let requested: string | undefined;
-        const resetOffered = () => view.kind !== "recovery" || !needsOlderVersion(view.recovery);
+        const resetOffered = () => view.kind !== "recovery" || !needsAnotherVersion(view.recovery);
         let dashboardFailures = 0;
         const followDashboard = (
           current: BrowserWindow,
@@ -461,6 +463,11 @@ const desktop = Effect.gen(function* () {
             rebuildMenu();
             showView();
           }),
+          onWaiting: (waiting) =>
+            Effect.sync(() => {
+              view = { kind: "starting", waiting };
+              showView();
+            }),
           onStopped: Effect.sync(() => {
             installedApps.serverGone();
             view = { kind: "recovery", recovery: { stage: "stopped" } };
@@ -508,6 +515,7 @@ const desktop = Effect.gen(function* () {
               );
               accounts.showLocal();
             }),
+          onCommand: askAboutCommand,
           onRecovery: showRecovery,
         });
         yield* closing("its background server connection");
@@ -578,6 +586,8 @@ const desktop = Effect.gen(function* () {
               return run(reset);
             case "quit":
               return stop("recovery page");
+            case "windows-runtime":
+              return openExternal(windowsRuntimePage);
           }
         };
 

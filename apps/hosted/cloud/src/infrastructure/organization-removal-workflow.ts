@@ -13,6 +13,8 @@ import {
   OrganizationRemovalUnavailable,
   decodeOrganizationRemovalInput,
   removeOrganizationDurably,
+  restartableRemoval,
+  type OrganizationRemovalRecord,
   type OrganizationRemovalStepRunner,
 } from "@executor-js/hosted-server";
 import { PackageRegistryHost } from "@executor-js/app-atproto";
@@ -139,8 +141,7 @@ export const startOrganizationRemoval =
 export const dispatchAcceptedRemoval = (
   start: OrganizationRemovalStart["Service"],
   recover: OrganizationRemovalRecovery["Service"],
-  organization: OrganizationId,
-  instance: string,
+  { organization, instance }: OrganizationRemovalRecord,
 ) =>
   Effect.flatMap(EventCleanup, (cleanup) =>
     Effect.addFinalizer(() =>
@@ -163,6 +164,31 @@ export const dispatchAcceptedRemoval = (
       }),
     ),
   );
+
+const Overdue = Schema.Tuple([Schema.Struct({ added: Schema.Int, known: Schema.Int })]);
+
+const reportOverdueRemovals = Effect.gen(function* () {
+  const sql = yield* Effect.flatten(GroupDatabase);
+  // external: the removals that began before this date and are still unfinished are being handled.
+  const [overdue] = yield* sql`select
+      count(*) filter (where started_at >= '2026-12-29T00:00:00Z')::int as added,
+      count(*) filter (where started_at < '2026-12-29T00:00:00Z')::int as known
+    from hosted_organization_removal
+    where status = 'running' and started_at < now() - interval '1 hour'`.pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Overdue)),
+  );
+  yield* Effect.annotateCurrentSpan({
+    "executor.removal.overdue_new": overdue.added,
+    "executor.removal.overdue_known": overdue.known,
+  });
+}).pipe(
+  Effect.timeout("2 seconds"),
+  Effect.catchCause((cause) =>
+    Cause.hasInterrupts(cause)
+      ? Effect.interrupt
+      : Effect.logWarning("Overdue organization removals not counted", cause),
+  ),
+);
 
 const startPage = 50;
 
@@ -213,5 +239,49 @@ export const dispatchOrganizationRemovals = Effect.gen(function* () {
     "executor.removal.starts.checked": checked,
     "executor.removal.starts.pending": pending,
   });
+  yield* reportOverdueRemovals;
   if (pending > 0) return yield* new OrganizationRemovalUnavailable();
 }).pipe(Effect.withSpan("job.organization-removal.dispatch"));
+
+export const restartFailedOrganizationRemovals = (
+  workflow: Pick<Effect.Success<typeof OrganizationRemoval>, "get">,
+) =>
+  Effect.gen(function* () {
+    const sql = yield* Effect.flatten(GroupDatabase);
+    const overdue = yield* sql`select r.organization_id, r.instance_id
+      from hosted_organization_removal r
+      where r.status = 'running' and r.started_at < now() - interval '1 hour'
+      order by r.started_at`.pipe(Effect.flatMap(Schema.decodeUnknownEffect(PendingStarts)));
+    const restartable = overdue.filter(
+      (record) => record.instance_id === restartableRemoval(record.organization_id),
+    );
+    const restarted = yield* Effect.forEach(
+      restartable,
+      (record) =>
+        Effect.gen(function* () {
+          const run = yield* workflow.get(record.instance_id);
+          const { status } = yield* run.status();
+          if (status !== "errored") return false;
+          yield* run.restart();
+          yield* Effect.logWarning("Failed organization removal restarted", {
+            organization: record.organization_id,
+          });
+          return true;
+        }).pipe(
+          Effect.timeout("10 seconds"),
+          Effect.catchCause((cause) =>
+            Cause.hasInterrupts(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("Organization removal could not be restarted", cause, {
+                  organization: record.organization_id,
+                }).pipe(Effect.as(false)),
+          ),
+        ),
+      { concurrency: 2 },
+    );
+    yield* Effect.annotateCurrentSpan({
+      "executor.removal.overdue": overdue.length,
+      "executor.removal.restartable": restartable.length,
+      "executor.removal.restarted": restarted.filter(Boolean).length,
+    });
+  }).pipe(Effect.withSpan("job.organization-removal.restart"));

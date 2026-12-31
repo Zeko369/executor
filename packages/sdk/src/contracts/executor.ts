@@ -1,3 +1,4 @@
+import type { AppSkillDocument, ChooseSkillPage } from "./skills.ts";
 import { WorkflowHost, type WorkflowRuntime } from "./workflow-runtime.ts";
 import type { PinnedWorkflowRun, WorkflowRunId } from "./workflows.ts";
 import { WebhookSourceHost, type WebhookSourceDispatcher } from "./webhooks.ts";
@@ -17,6 +18,7 @@ import type { ExecutorApi } from "./http.ts";
 import type { LegacyVersionEndpoints } from "./apps.ts";
 import { StorageHost, type Credentials } from "./storage.ts";
 import { PrefetchHost } from "./tools.ts";
+import { CredentialReferenceHost } from "./credential-references.ts";
 import { AppListHost } from "./apps.ts";
 import type { ExecutorDatabase } from "../implementation/storage.ts";
 import type { AppRuntime } from "../implementation/runtime.ts";
@@ -59,7 +61,13 @@ import type {
 } from "./shared.ts";
 import type { BlobStorage } from "./blobs.ts";
 import type { MarkdownReader, MarkdownUnavailable } from "./markdown.ts";
-import { RepositoryHost, type RepositoryBackend, type SourceFiles } from "./source.ts";
+import {
+  RepositoryHost,
+  type RepositoryBackend,
+  type SourceCommit,
+  type SourceFile,
+  type SourceFiles,
+} from "./source.ts";
 import {
   PublicListingIconsHost,
   type PublicListingIcons,
@@ -220,6 +228,16 @@ export interface ResourceLifecycle {
   /** Called after active-work checks, before deleting the app in the same transaction. */
   readonly appRemoving: (app: AppId) => Effect.Effect<void, StorageError>;
   /**
+   * Set by a product that erases, later and in small groups, the rows a removed app can have very
+   * many of: its finished scheduled runs, its workflow runs and its search index. Called in the
+   * transaction that removes the app, which then leaves those rows in place, so the product must
+   * record the app here. A failure keeps the app. Unset, that transaction deletes them too.
+   */
+  readonly appLeavingRows?: (app: {
+    readonly id: AppId;
+    readonly owner: OwnerId;
+  }) => Effect.Effect<void, StorageError>;
+  /**
    * Called when a connection started for an app requirement saves its account, in the same
    * transaction, so the product can link the account to the requirement in its `scope`: for the
    * connecting subject for a user requirement, for the app for an app requirement. It runs under
@@ -334,6 +352,11 @@ export interface ExecutorInputs {
   readonly blobs: BlobStorage;
   readonly runtime: AppRuntime;
   readonly oauth?: OAuthOptions;
+  /**
+   * Stores outside Executor that account fields may point to, by name. Without one, an account
+   * with a pointer to it fails with `CredentialsError`; its pointer is never used as a value.
+   */
+  readonly credentialSources?: import("./credential-references.ts").CredentialSources;
   /** Defaults to reading the hosted Executor registry. */
   readonly registry?: RegistryOptions;
   /** Optional product-owned metadata lifecycle. Failures roll back the resource write. */
@@ -421,6 +444,38 @@ type WithListOptions<M, Options> = M extends (input: infer Input) => infer Outpu
   ? (input: Input, options?: Options) => Output
   : M;
 
+/** A deploy to an existing app, and how many characters of source may be read to judge it. */
+export type SourceComparisonInput = {
+  readonly app: AppId;
+  readonly owner: OwnerId;
+  readonly characters: number;
+} & (
+  | { readonly files: SourceFiles; readonly commit?: undefined }
+  | { readonly commit: typeof SourceCommit.Type; readonly files?: undefined }
+);
+/** The version a deploy replaces, its files, and the bytes they take in the store. */
+export interface RunningSource {
+  readonly id: VersionId;
+  readonly saved: boolean;
+  readonly size: Effect.Effect<number, unknown>;
+  readonly files: Effect.Effect<SourceFiles, unknown>;
+}
+/** Why a deploy's sources were not compared. */
+export type NotCompared = "too-large" | "no-room" | "unreadable";
+export interface ComparedSources {
+  readonly running: Pick<RunningSource, "id" | "saved"> | undefined;
+  /** Undefined when a commit replaces a version that was saved. `running` is an unsaved version's. */
+  readonly sources:
+    | {
+        readonly running: ReadonlyArray<SourceFile> | undefined;
+        readonly saved: {
+          readonly commit: typeof SourceCommit.Type | undefined;
+          readonly files: ReadonlyArray<SourceFile>;
+        };
+        readonly next: ReadonlyArray<SourceFile>;
+      }
+    | undefined;
+}
 /**
  * Effect-native operations exposed by @executor-js/sdk/core, projected from
  * the HTTP contract rather than inferred from an implementation. Inputs use
@@ -448,8 +503,21 @@ type FlatExecutor = {
 /** App-related namespaces remain beneath apps, including workflow execution management. */
 export type Executor = Omit<
   FlatExecutor,
-  "apps" | "appWorkflows" | "appWorkflowRuns" | "tools" | "publications"
+  "apps" | "appWorkflows" | "appWorkflowRuns" | "tools" | "publications" | "skills"
 > & {
+  readonly skills: FlatExecutor["skills"] & {
+    /**
+     * Host-only: lists the skills once, lets `choose` pick a page from that list and reads the page
+     * from the same evaluation. Answers undefined when it picks none.
+     */
+    readonly open: (
+      input: Parameters<FlatExecutor["skills"]["list"]>[0],
+      choose: ChooseSkillPage,
+    ) => Effect.Effect<
+      AppSkillDocument | undefined,
+      Effect.Error<ReturnType<FlatExecutor["skills"]["list"]>>
+    >;
+  };
   readonly publications: FlatExecutor["publications"] & {
     /**
      * Host-only: `publish`, calling `beforeWrite` with the app it read before it reads or retains
@@ -537,17 +605,38 @@ export type Executor = Omit<
      * fails with `AppVersionChanged` and records no version. For a host that replaces a version
      * it has checked, so a concurrent deploy or activation is never overwritten or mistaken for
      * its own. A build the host's compiler or runner did not answer is `BuildUnanswered`, as for
-     * `build`.
+     * `build`. `accept` sees what the built version declares before anything is migrated, recorded
+     * or activated; its failure fails the deploy with that error and the app keeps its version.
+     * `beforeWrite` sees the app under that lock both times, and its failure does the same.
+     * `version` is the ID the new version gets, for a host that writes it down beforehand to tell
+     * its own version from one somebody else deployed.
      */
-    readonly deployReplacing: (input: {
+    readonly deployReplacing: <E = never>(
+      input: {
+        readonly owner: OwnerId;
+        readonly app: AppId;
+        readonly files: SourceFiles;
+        readonly expectedVersion: VersionId;
+        readonly version?: VersionId;
+      },
+      accept?: (requirements: AppRequirements) => Effect.Effect<void, E>,
+      beforeWrite?: (app: Pick<App, "id" | "copiedFrom">) => Effect.Effect<void, E>,
+    ) => Effect.Effect<
+      Effect.Success<ReturnType<FlatExecutor["apps"]["deploy"]>>,
+      | Effect.Error<ReturnType<FlatExecutor["apps"]["deploy"]>>
+      | AppVersionChanged
+      | BuildUnanswered
+      | E
+    >;
+    /**
+     * Host-only: record whether a copy may get updates from where it came from. An app that is no
+     * copy is returned as it is.
+     */
+    readonly allowUpdates: (input: {
       readonly owner: OwnerId;
       readonly app: AppId;
-      readonly files: SourceFiles;
-      readonly expectedVersion: VersionId;
-    }) => Effect.Effect<
-      Effect.Success<ReturnType<FlatExecutor["apps"]["deploy"]>>,
-      Effect.Error<ReturnType<FlatExecutor["apps"]["deploy"]>> | AppVersionChanged | BuildUnanswered
-    >;
+      readonly allowed: boolean;
+    }) => ReturnType<FlatExecutor["apps"]["get"]>;
     /**
      * Host-only: `deploy` to an existing app, calling `beforeWrite` with the app the deploy read
      * under its lock and the files it is about to build, before it reserves its order, builds or
@@ -562,6 +651,20 @@ export type Executor = Omit<
       Effect.Success<ReturnType<FlatExecutor["apps"]["deploy"]>>,
       Effect.Error<ReturnType<FlatExecutor["apps"]["deploy"]>> | E
     >;
+    /**
+     * Host-only: look up the version a deploy of `files` or `commit` replaces, before it does, and
+     * answer the effect that compares. That one hands `use` the running version when it was never
+     * saved, the saved source, and the deployed files, and may run beside the deploy. Each is
+     * read only when its stored size fits what `characters` leaves, one after the other, without
+     * public and built page files. Nothing is read when a commit replaces a version that was saved.
+     * Fails at once, with why, when they do not fit, when this process has no room for them now, or
+     * when a read fails. `running` names a version another host keeps.
+     */
+    readonly compareSources: <A>(
+      input: SourceComparisonInput,
+      use: (sources: ComparedSources) => A,
+      running?: Effect.Effect<RunningSource | undefined, StorageError>,
+    ) => Effect.Effect<Effect.Effect<Result.Result<A, NotCompared>>>;
     /**
      * Host-only: `remove`, calling `beforeWrite` with the app it read in its transaction before it
      * deletes anything. A failure of `beforeWrite` rolls the removal back and fails with that error.
@@ -610,6 +713,7 @@ export type Executor = Omit<
   readonly [RepositoryHost]: RepositoryHost;
   readonly [StorageHost]: StorageHost;
   readonly [PrefetchHost]: PrefetchHost;
+  readonly [CredentialReferenceHost]: CredentialReferenceHost;
   readonly [AppListHost]: AppListHost;
   /** Host-only: data step 14's backfill of listings published without their app's icon. */
   readonly [PublicListingIconsHost]: import("./registry.ts").PublicListingIcons;
@@ -638,6 +742,7 @@ export type PromiseExecutor = Promisify<
     | typeof RepositoryHost
     | typeof StorageHost
     | typeof PrefetchHost
+    | typeof CredentialReferenceHost
     | typeof AppListHost
     | typeof PublicListingIconsHost
     | "scheduler"
@@ -647,7 +752,9 @@ export type PromiseExecutor = Promisify<
     | "tools"
     | "apps"
     | "publications"
+    | "skills"
   > & {
+    readonly skills: Omit<Executor["skills"], "open">;
     readonly tools: Omit<Executor["tools"], "approval" | "searchable" | "search">;
     readonly publications: Omit<Executor["publications"], "publishChecked">;
     readonly apps: Omit<
@@ -655,7 +762,9 @@ export type PromiseExecutor = Promisify<
       | "copyAs"
       | "build"
       | "deployReplacing"
+      | "allowUpdates"
       | "deployChecked"
+      | "compareSources"
       | "removeChecked"
       | "copyChecked"
       | "pinnedWorkflowRuns"

@@ -29,7 +29,13 @@ import * as Cloudflare from "alchemy/Cloudflare";
 import { Effect, FiberSet, Option, Schema } from "effect";
 import { leanAfterMemory, stoppedForMemory } from "../implementation/lean-retry.ts";
 import { dataChanges } from "../implementation/data-changes.ts";
-import { notStarted, sentOnce, webhookRetries } from "../implementation/webhook-retry.ts";
+import {
+  DeliveryTry,
+  notStarted,
+  sentOnce,
+  singleTry,
+  webhookRetries,
+} from "../implementation/webhook-retry.ts";
 import { runtimeActor } from "../implementation/runtime-actor.ts";
 import { cacheRuntimeBuild, cachedRuntimeBuilds } from "../implementation/runtime-build-cache.ts";
 import type { DurableObjectNamespace } from "@cloudflare/workers-types";
@@ -172,7 +178,11 @@ export const cloudRuntime = Effect.fn(function* (
       });
     const deliver = <A, E, R>({ command }: AppInvocation, call: Effect.Effect<A, E, R>) =>
       command.operation === "webhook-handle" && sentOnce(command.request.headers)
-        ? retryDelivery(command.request.body.length, call)
+        ? Effect.flatMap(DeliveryTry, (kind) =>
+            kind === "retries"
+              ? retryDelivery(command.request.body.length, call)
+              : singleTry(kind)(call),
+          )
         : call;
     const unserved = {};
     const warming = yield* FiberSet.make();

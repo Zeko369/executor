@@ -1,0 +1,12 @@
+diff --git a/packages/app-management/src/implementation/catalog-follow.ts b/packages/app-management/src/implementation/catalog-follow.ts
+--- a/packages/app-management/src/implementation/catalog-follow.ts
++++ b/packages/app-management/src/implementation/catalog-follow.ts
+@@ -264,8 +264,6 @@
+     if (app.copiedFrom?.updates === false) return "turned-off" as const;
+     if (digest === undefined || !release.follows.has(digest)) return "not-followed" as const;
+     if (storesData(running.requirements)) return "stores-data" as const;
+-    if (wasReplacedLater(running, yield* host.executor.apps.versions(target)))
+-      return "version-chosen" as const;
+     if (yield* backgroundWork(app.id)) return "background-work" as const;
+     if (app.repository === null) return "source-differs" as const;
+     const runningSource = newestSource(host, target).pipe(

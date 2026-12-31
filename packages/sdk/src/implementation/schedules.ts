@@ -39,16 +39,25 @@ import { makeToolApprovals } from "./tool-approvals.ts";
 import type { makeTools } from "./tools.ts";
 
 type Waiting = { readonly reconnectAccount: AccountId } | { readonly accountRequired: string };
-const terminal = (status: ScheduledRun["status"]) =>
-  !["running", "ready", "awaiting-approval"].includes(status);
+export const unfinishedRunStatuses: ReadonlyArray<ScheduledRun["status"]> = [
+  "running",
+  "ready",
+  "awaiting-approval",
+];
+const terminal = (status: ScheduledRun["status"]) => !unfinishedRunStatuses.includes(status);
 const revisionBeforeToolCall = (id: ScheduledRunId) => `unstarted:${id}`;
 const stoppedBeforeStart = "RunnerStoppedBeforeStart";
 const diagnostic = (error: unknown) =>
-  error instanceof Error && Schema.isSchema(error.constructor)
-    ? (SchemaAST.resolveIdentifier(error.constructor.ast) ?? "ExecutionFailed")
-    : "ExecutionFailed";
+  Schema.is(CredentialsError)(error) && error.unavailable !== undefined
+    ? "CredentialSourceUnavailable"
+    : error instanceof Error && Schema.isSchema(error.constructor)
+      ? (SchemaAST.resolveIdentifier(error.constructor.ast) ?? "ExecutionFailed")
+      : "ExecutionFailed";
 const failureSource = (error: unknown): CallFailureSource =>
-  Schema.is(StorageError)(error) || Schema.is(CredentialsError)(error) ? "storage" : "other";
+  Schema.is(StorageError)(error) ||
+  (Schema.is(CredentialsError)(error) && error.unavailable === undefined)
+    ? "storage"
+    : "other";
 const observedSources = () => {
   let observed: CallFailureSource | undefined;
   return {

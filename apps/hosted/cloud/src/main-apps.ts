@@ -19,6 +19,7 @@ import { cloudAppUiBase } from "./contracts/app-ui.ts";
 import { cloudAppDomains } from "./infrastructure/app-domains.ts";
 import { AppRepositoryRecovery, EVENT_RELAY_PATH, WorkflowHost } from "@executor-js/sdk/core";
 import { AppWorkflows } from "./infrastructure/workflows.ts";
+import { cloudCatalogUpdates } from "./infrastructure/catalog-updates.ts";
 import { cloudDataSteps } from "./infrastructure/data-steps.ts";
 import { expireIdleAgentGrants } from "@executor-js/app-management/data-steps";
 import { GroupDatabase } from "@executor-js/hosted-server/groups";
@@ -27,6 +28,7 @@ import {
   OrganizationRemoval,
   OrganizationRemovalStart,
   dispatchOrganizationRemovals,
+  restartFailedOrganizationRemovals,
   startOrganizationRemoval,
 } from "./infrastructure/organization-removal-workflow.ts";
 import {
@@ -36,6 +38,7 @@ import {
 import {
   HostedExecutor,
   lazyHostedApiDocument,
+  eraseRemovedApps,
   pruneToolCallLog,
 } from "@executor-js/hosted-server";
 import { BillingMeter } from "./contracts/billing-meter.ts";
@@ -51,7 +54,6 @@ import {
 import { ExploreCatalog, packageRegistryRoutes } from "@executor-js/app-atproto/http";
 import { makeExploreCatalog } from "@executor-js/app-atproto";
 import { hostedAppGitAccess } from "@executor-js/hosted-server/app-management";
-import { publishedSkillRoutes } from "@executor-js/app-templates/executor";
 import { hideRemovedOrganizations } from "./implementation/organization-removal.ts";
 import {
   browserTelemetry,
@@ -86,6 +88,7 @@ import { cloudOnboarding } from "./infrastructure/onboarding-service.ts";
 import { cloudMcp } from "./infrastructure/mcp.ts";
 import { cloudApi } from "./implementation/api.ts";
 import { cachedFeedClient } from "./implementation/catalog-feed-cache.ts";
+import { cloudCatalogUpdateRecords } from "./infrastructure/catalog-update-records.ts";
 import { billingLive } from "./implementation/billing.ts";
 import {
   cloudSchedules,
@@ -97,6 +100,12 @@ import {
   selfBinding,
   type BackgroundJob,
 } from "./infrastructure/background-jobs.ts";
+import { cloudLateDeliveries } from "./infrastructure/late-deliveries.ts";
+import {
+  cloudWebhookOverflow,
+  webhookOverflowBinding,
+} from "./infrastructure/webhook-overflow-binding.ts";
+import { savedDeliveriesPath } from "./contracts/webhook-overflow.ts";
 import { handledJob, jobCompleted, jobFailed } from "./contracts/job-outcome.ts";
 import { cloudEgress } from "./infrastructure/executor.ts";
 import { servedRequest } from "./infrastructure/served-request.ts";
@@ -210,7 +219,7 @@ import {
   workerIdentity,
 } from "./implementation/worker-identity.ts";
 import { cloudSourceFormatter } from "./infrastructure/source-formatter.ts";
-import { cloudAuthoringReference } from "./infrastructure/authoring-reference.ts";
+import { cloudAuthoringReference, cloudSkillRoutes } from "./infrastructure/authoring-reference.ts";
 import { identityBindings } from "./infrastructure/release.ts";
 import { workerCode } from "./infrastructure/deploy-bundles.ts";
 export { Api } from "./infrastructure/api-worker.ts";
@@ -264,6 +273,11 @@ export const apiRuntime = Effect.suspend(() =>
       Effect.scoped,
       Effect.as(jobCompleted),
     );
+    const organizationRemovalRestarts = restartFailedOrganizationRemovals(removal).pipe(
+      Effect.provide(executor),
+      Effect.scoped,
+      Effect.as(jobCompleted),
+    );
     const startJobs = dispatchWith(installTeam).pipe(lifetime.background);
     const cleanup = yield* EventCleanup;
     const dispatchAfterWrites = <E, R>(
@@ -292,6 +306,12 @@ export const apiRuntime = Effect.suspend(() =>
       reportErrors,
       Effect.scoped,
       handledJob(Effect.logWarning("Data steps unavailable")),
+    );
+    const catalogUpdates = (yield* cloudCatalogUpdates).pipe(
+      Effect.provide(executor),
+      reportErrors,
+      Effect.scoped,
+      handledJob(Effect.logError("Catalog updates unavailable")),
     );
     const repositoryRecovery = Effect.flatten(AppRepositoryRecovery).pipe(
       Effect.provide(executor),
@@ -330,7 +350,7 @@ export const apiRuntime = Effect.suspend(() =>
       documentation: new URL("/docs/", auth.hosts.site).href,
     });
     const appUi = hostedAppUi(
-      appAddresses(auth.origin, yield* cloudAppUiBase.pipe(Effect.orDie)),
+      appAddresses(auth.origin, yield* cloudAppUiBase.pipe(Effect.orDie), { flat: true }),
       appDomains.status,
       cloudAppsHostUi,
     );
@@ -367,12 +387,24 @@ export const apiRuntime = Effect.suspend(() =>
       Effect.as(jobCompleted),
       handledJob(Effect.logWarning("Tool call log pruning failed")),
     );
+    const removedApps = Effect.gen(function* () {
+      const sql = yield* Effect.flatten(GroupDatabase);
+      yield* eraseRemovedApps().pipe(Effect.provideService(SqlClient.SqlClient, sql));
+    }).pipe(
+      Effect.provide(executor),
+      reportErrors,
+      Effect.scoped,
+      Effect.as(jobCompleted),
+      handledJob(Effect.logWarning("Erasing the rows of removed apps failed")),
+    );
     const jobs = yield* cloudBackgroundJobs;
     yield* jobs.scheduleCrons;
     const backgroundJobs = {
       "organization-removal": organizationRemovals,
+      "organization-removal-restart": organizationRemovalRestarts,
       provisioning: dispatch,
       "data-steps": dataSteps,
+      "catalog-updates": catalogUpdates,
       "repository-recovery": withOverdueAccountEvents(repositoryRecovery, executor),
       "schedule-wake": schedules.wake.pipe(Effect.as(jobCompleted)),
       "site-assets": siteAssetRetention,
@@ -382,6 +414,7 @@ export const apiRuntime = Effect.suspend(() =>
       "billing-reconcile": billingReconcile,
       "agent-grant-expiry": agentGrantExpiry,
       "tool-call-log": toolCallLog,
+      "removed-apps": removedApps,
     } satisfies Record<BackgroundJob, unknown>;
 
     const egress = yield* cloudEgress;
@@ -435,6 +468,7 @@ export const apiRuntime = Effect.suspend(() =>
           catalogFeedUrl,
         ),
       ),
+      HttpRouter.provideRequest(yield* cloudCatalogUpdateRecords(catalogClient, catalogFeedUrl)),
       Layer.provide(schedules.layer),
       Layer.provide(billing),
       Layer.provide(removals),
@@ -540,8 +574,21 @@ export const apiRuntime = Effect.suspend(() =>
         desktopProtectedResource,
       ),
     ).pipe(HttpRouter.provideRequest(auth.apiIdentity));
+    const withLateDeliveries = yield* cloudLateDeliveries;
+    const overflow = yield* cloudWebhookOverflow;
     const appWebhookRoutes = Layer.mergeAll(
-      HttpRouter.add("*", "/api/webhooks/:appId/:subscriptionId", hostedWebhookCallback),
+      HttpRouter.add(
+        "*",
+        "/api/webhooks/:appId/:subscriptionId",
+        overflow.saving === undefined
+          ? withLateDeliveries(hostedWebhookCallback)
+          : overflow.saving(hostedWebhookCallback, withLateDeliveries(hostedWebhookCallback)),
+      ),
+      HttpRouter.add(
+        "POST",
+        `${savedDeliveriesPath}/:appId/:subscriptionId`,
+        overflow.replayed(hostedWebhookCallback),
+      ),
       HttpRouter.add(
         "POST",
         `${EVENT_RELAY_PATH}/:subscriptionId`,
@@ -616,7 +663,7 @@ export const apiRuntime = Effect.suspend(() =>
       ...retainedAssetFolders.map((folder) =>
         HttpRouter.add("GET", `/${folder}/*`, siteAssets.serve),
       ),
-      publishedSkillRoutes(authoring),
+      cloudSkillRoutes(authoring),
       siteRoutes,
       securityTxtRoute,
       siteTelemetryRoutes,
@@ -707,7 +754,7 @@ export const apiRuntime = Effect.suspend(() =>
       ),
       authorizationServerRoutes,
       appWebhookRoutes,
-      publishedSkillRoutes(authoring),
+      cloudSkillRoutes(authoring),
       withGitAccess(registryRoutes),
       withGitAccess(registryPackageRoutes),
     ).pipe(
@@ -729,7 +776,7 @@ export const apiRuntime = Effect.suspend(() =>
       HttpRouter.add("GET", "/", staticDocument("/index.html")),
       siteRoutes,
       siteTelemetryRoutes,
-      publishedSkillRoutes(authoring),
+      cloudSkillRoutes(authoring),
       HttpRouter.addAll([
         HttpRouter.route("*", issuerAuthorizationPath, redirectTo(auth.origin, 307)),
         ...issuerBackChannelPaths.map((path) =>
@@ -858,6 +905,7 @@ export default Api.make(
         ...(yield* billingBindings),
         ...(yield* coloBindings),
         ...(yield* doLocationHintBinding),
+        ...(yield* webhookOverflowBinding),
         ...(yield* authRateLimitSwitchBindings),
         ...(origin === undefined ? {} : yield* clientMetadataBinding.pipe(Effect.orDie)),
         ...(origin === undefined ? {} : yield* appCatalogBinding),

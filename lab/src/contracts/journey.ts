@@ -12,7 +12,8 @@ export const journeyDefaults = {
   stepWithinSeconds: 60,
 } as const;
 
-export const settledSelector = 'html[data-hydrated][data-settling="0"]';
+const streamedHtmlNotYetPlaced = ':has(body > [id*="S:"], body > table[hidden] [id*="S:"])';
+export const settledSelector = `html[data-hydrated][data-settling="0"]:not(${streamedHtmlNotYetPlaced})`;
 export const hydratedSelector = "html[data-hydrated]";
 export const hostNetworkChanged = "the host's network changed";
 export const networkChangedDetail = (urls: ReadonlyArray<string>) =>
@@ -160,6 +161,7 @@ export interface CliRunOptions {
   readonly unsettled?: string;
   readonly port?: "any" | "setting";
   readonly environment?: Readonly<Record<string, string>>;
+  readonly executable?: string;
   readonly masked?: ReadonlyArray<{
     readonly text: string;
     readonly as: string;
@@ -193,6 +195,7 @@ export interface StdioAgentResult {
 
 export interface StdioAgent {
   readonly connected: boolean;
+  readonly instructions: string | undefined;
   readonly tools: Effect.Effect<ReadonlyArray<string>, JourneyStepFailed>;
   readonly call: (
     tool: string,

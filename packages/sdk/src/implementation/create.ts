@@ -5,7 +5,10 @@ import { RepositoryHost } from "../contracts/source.ts";
 import { StorageHost } from "../contracts/storage.ts";
 import { PrefetchHost } from "../contracts/tools.ts";
 import { AppListHost } from "../contracts/apps.ts";
+import { CredentialReferenceHost } from "../contracts/credential-references.ts";
+import { openFields, readReferences } from "./credential-references.ts";
 import { gitSourceStorage } from "./git-sources.ts";
+import { makeSourceComparison } from "./source-comparison.ts";
 import { makeRegistry } from "./registry.ts";
 import { remoteRegistry } from "./remote-registry.ts";
 import { aesGcmCredentials } from "./credentials.ts";
@@ -14,7 +17,7 @@ import { defaultToolListingPolicy } from "../contracts/declarations.ts";
 import { storedApp } from "./stored-apps.ts";
 import { initializeAppRepository, recoverAppRepositories } from "./initial-source.ts";
 import { makeWorkflowRuns } from "./workflows.ts";
-import { Effect } from "effect";
+import { Effect, Redacted } from "effect";
 import type { Digest, SecureRandom } from "effect/crypto";
 import { hostCrypto } from "./host-crypto.ts";
 import type { Executor, ExecutorOptions, RemoteExecutorOptions } from "../contracts/executor.ts";
@@ -22,7 +25,7 @@ import { AppId, CredentialsError, NotImplemented, StorageError } from "../contra
 import { makeWebhooks } from "./webhooks.ts";
 import { makeAppData } from "./app-storage.ts";
 import { makeAccountConnections } from "./account-connections.ts";
-import { makeAccounts, storedAccountMetadata } from "./accounts.ts";
+import { makeAccounts, ownedAccount, storedAccountMetadata } from "./accounts.ts";
 import { makeAccountHealth } from "./account-health.ts";
 import { makeAppList, makeApps } from "./apps.ts";
 import { makeOwners } from "./owners.ts";
@@ -91,6 +94,7 @@ export const createExecutor = (
       options.oauth,
       options.hooks,
       options.background,
+      options.credentialSources,
     );
     const declarations = makeDeclarations({
       cache,
@@ -135,6 +139,13 @@ export const createExecutor = (
         options.markdown,
         options.hooks,
       ),
+      compareSources: makeSourceComparison({
+        db,
+        blobs,
+        sources,
+        room: cache.room,
+        policy: toolListings.room,
+      }),
       workflows: { list: workflows.definitions },
       workflowRuns: workflows.runs,
       pinnedWorkflowRuns: workflows.pinnedRuns,
@@ -158,13 +169,20 @@ export const createExecutor = (
       workflows.controls,
       options.hooks,
     );
-    const connections = makeAccountConnections(db, credentials, crypto, options.hooks);
+    const { submitReferences, ...connections } = makeAccountConnections(
+      db,
+      credentials,
+      crypto,
+      options.hooks,
+      options.credentialSources,
+    );
     const { add, replaceCredentials, ...accountOperations } = makeAccounts(
       db,
       credentials,
       crypto,
       options.hooks,
       oauth.revokeRemoved,
+      options.credentialSources,
     );
     const { checkCredentials, ...accountHealth } = makeAccountHealth(
       db,
@@ -232,6 +250,26 @@ export const createExecutor = (
         searchable: tools.prefetchSearchable,
         skills: makeSkillsPrefetch(db, declarations),
       },
+      [CredentialReferenceHost]: {
+        submit: submitReferences,
+        checkCredentials: ({ references, fields, ...input }) =>
+          readReferences(options.credentialSources, references).pipe(
+            Effect.flatMap((values) =>
+              checkCredentials({
+                ...input,
+                fields: Redacted.make({ ...Redacted.value(fields), ...values }),
+              }),
+            ),
+          ),
+        add,
+        references: (input) =>
+          ownedAccount(db, input).pipe(
+            Effect.flatMap((account) =>
+              openFields(credentials, account.id, account.encryptedCredentials),
+            ),
+            Effect.map(({ references }) => references),
+          ),
+      },
       [AppListHost]: makeAppList(db),
       [PublicListingIconsHost]: catalog.listingIcons,
       scheduler: schedules.dispatcher,
@@ -246,7 +284,12 @@ export const createExecutor = (
             Effect.withSpan("sdk.accounts.revocation"),
           ),
       },
-      managedAccounts: { add, replaceCredentials },
+      managedAccounts: {
+        add: ({ owner, provider, method, label, description, fields }) =>
+          add({ owner, provider, method, label, description, fields }),
+        replaceCredentials: ({ account, owner, fields }) =>
+          replaceCredentials({ account, owner, fields }),
+      },
       brokeredAccounts: oauth.brokeredAccounts,
       accountConnections: {
         ...connections,
@@ -275,9 +318,9 @@ export const createExecutor = (
                 app.activeVersion === version.id ? activated(app.id) : Effect.void,
               ),
             ),
-        deployReplacing: (input) =>
+        deployReplacing: (input, accept, beforeWrite) =>
           apps
-            .deployReplacing(input)
+            .deployReplacing(input, accept, beforeWrite)
             .pipe(
               Effect.tap(({ app, version }) =>
                 app.activeVersion === version.id ? activated(app.id) : Effect.void,

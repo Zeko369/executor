@@ -13,11 +13,11 @@ import { Clock, Effect, Option, Schema, Stream } from "effect";
 import { NamedOrganizationsList, isNamedOrganization } from "@executor-js/sdk/core";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { HttpServerError } from "effect/http/HttpServerError";
+import { clientLeftStatus } from "../implementation/client-left.ts";
 import {
   type McpRequestBody,
   type McpRequestTooLarge,
   answerRestart,
-  clientLeftStatus,
   forwardMcpRequest,
   mcpRequestTooLarge,
   readMcpRequestBody,
@@ -206,7 +206,7 @@ export const cloudMcp = Effect.gen(function* () {
             yield* Effect.annotateCurrentSpan("executor.organization.id", organization);
           return HttpServerResponse.removeHeader(response, sessionOrganizationHeader);
         }).pipe(
-          Effect.flatMap(observeMcpStream("gateway")),
+          Effect.flatMap(observeMcpStream("gateway", method)),
           answerRestart(body.requests),
           Effect.map(withKeepAlive),
         );
